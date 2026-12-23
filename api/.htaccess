@@ -1,0 +1,26 @@
+# ============================================================================
+# .htaccess untuk folder api/ (hosting Apache / cPanel)
+# Lindungi konfigurasi dari akses langsung.
+# ============================================================================
+
+# Konfigurasi database tidak boleh dibuka lewat browser.
+<FilesMatch "^config(\..*)?\.php$">
+  Require all denied
+</FilesMatch>
+
+# Berkas internal lainnya.
+<FilesMatch "^(README\.md|.*\.log|.*\.bak)$">
+  Require all denied
+</FilesMatch>
+
+# Folder ini berisi kode server, bukan halaman.
+<IfModule mod_autoindex.c>
+  Options -Indexes
+</IfModule>
+
+# Teruskan header Authorization ke PHP. Sebagian konfigurasi Apache (CGI/FastCGI)
+# menghapus header ini, sehingga sesi "Bearer" dianggap belum masuk.
+<IfModule mod_setenvif.c>
+  SetEnvIfNoCase ^Authorization$ "(.+)" HTTP_AUTHORIZATION=$1
+</IfModule>
+CGIPassAuth On

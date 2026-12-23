@@ -1,0 +1,37 @@
+# ---------------------------------------------------------------------------
+# Kredensial & data lokal (JANGAN pernah di-commit)
+# ---------------------------------------------------------------------------
+api/config.php
+api/config.local.php
+api/uploads/*
+!api/uploads/.htaccess
+*.log
+
+# ---------------------------------------------------------------------------
+# Artefak deploy (dibuat ulang dari source)
+# ---------------------------------------------------------------------------
+deploy/syla-upload.zip
+
+# ---------------------------------------------------------------------------
+# Materi internal / referensi desain yang tidak dipakai aplikasi
+# ---------------------------------------------------------------------------
+promo/
+promo-referensi/
+_preview-ios.html
+_qr-lan.html
+_qr-lan.svg
+icons/_old/
+icons/cartoon/
+icons/cartoon-2d/
+icons8/3d-fluency/
+icons8/cotton/
+
+# ---------------------------------------------------------------------------
+# OS / editor
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+node_modules/

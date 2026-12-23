@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- SYLA hanya punya satu desain (tema terang Hybrid + blush pink). Kunci ke
+     mode terang agar browser HP tidak mengubah warna/ikon otomatis saat HP
+     memakai mode gelap (auto-dark / force-dark membuat ikon tampak bayangan). -->
+<meta name="color-scheme" content="only light">
+<meta name="supported-color-schemes" content="light">
+<title>SYLA — Smart Your Life Assistant</title>
+<meta name="description" content="Asisten pribadi untuk diet, kalori, puasa intermiten, jadwal, ibadah, catatan uang Monetra, dan laporan progres.">
+<meta name="theme-color" content="#f2efe9">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SYLA">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest?v=19">
+<link rel="apple-touch-icon" href="icons/icon-180.png?v=19">
+<link rel="icon" href="icons/favicon.svg?v=19" type="image/svg+xml">
+
+<!-- Splash screen iOS (dibuat oleh icons/_build-ios.py). Tanpa ini iOS
+     menampilkan layar putih saat aplikasi dibuka dari Home Screen. -->
+<link rel="apple-touch-startup-image" href="icons/apple-splash/iphone-se-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/iphone-8plus-1242x2208.png" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/iphone-x-1125x2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/iphone-11-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/iphone-12-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/iphone-14pro-1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/iphone-14promax-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/ipad-9-1620x2160.png" media="(device-width: 810px) and (device-height: 1080px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/ipad-pro-11-1668x2388.png" media="(device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="icons/apple-splash/ipad-pro-12-2048x2732.png" media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="stylesheet" href="css/style.css?v=19">
+</head>
+<body>
+
+<div id="boot" class="boot" role="status" aria-label="SYLA — Smart Your Life Assistant">
+  <div class="boot-intro">
+    <div class="boot-logo" aria-hidden="true">SYLA</div>
+    <div class="boot-tagline" aria-hidden="true"><span style="--i:0">Smart</span><span style="--i:1">Your</span><span style="--i:2">Life</span><span style="--i:3">Assistant</span></div>
+    <div class="boot-line" aria-hidden="true"><i></i></div>
+  </div>
+  <div class="boot-sub">Menyiapkan asistenmu…</div>
+</div>
+
+<div id="app" hidden>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-title" id="topTitle">Hari Ini</div>
+      <div class="topbar-sub" id="topSub"></div>
+    </div>
+    <button class="icon-btn" id="btnBackup" aria-label="Backup data" title="Backup data">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+    </button>
+  </header>
+
+  <main id="view" class="view"></main>
+
+  <nav class="tabbar" id="tabbar">
+    <button class="tab" data-tab="hari">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg>
+      <span>Hari Ini</span>
+    </button>
+    <button class="tab" data-tab="makan">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v7a3 3 0 0 0 6 0V3"/><path d="M7 10v11"/><path d="M17 3c-1.6 1.6-2.2 3.6-2.2 5.6 0 1.7.9 2.9 2.2 3.4V21"/></svg>
+      <span>Makan</span>
+    </button>
+    <button class="tab" data-tab="diet">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="M6.5 20v-6"/><path d="M12 20V9"/><path d="M17.5 20v-9"/></svg>
+      <span>Diet</span>
+    </button>
+    <button class="tab" data-tab="jadwal">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="m8.5 15 2 2 4-4"/></svg>
+      <span>Jadwal</span>
+    </button>
+    <button class="tab" data-tab="siklus">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 12a8.4 8.4 0 1 1-2.5-6"/><path d="M20.6 4.4v4.6h-4.6"/><path d="M12 9.4c1.5 1.7 2.3 3.2 2.3 4.4 0 1.4-1 2.4-2.3 2.4s-2.3-1-2.3-2.4c0-1.2.8-2.7 2.3-4.4Z"/></svg>
+      <span>Siklus</span>
+    </button>
+    <button class="tab" data-tab="ibadah">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21V11a8 8 0 0 1 16 0v10"/><path d="M4 21h16"/><path d="M9 21v-6a3 3 0 0 1 6 0v6"/><path d="M12 3v2"/></svg>
+      <span>Ibadah</span>
+    </button>
+    <button class="tab" data-tab="monetra">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18"/><path d="M16 15h2"/><path d="M7 3v3M17 3v3"/></svg>
+      <span>Monetra</span>
+    </button>
+    <button class="tab" data-tab="atur">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+      <span>Atur</span>
+    </button>
+  </nav>
+
+</div>
+
+<div id="sheet" class="sheet-wrap" hidden>
+  <div class="sheet-backdrop" data-close="1"></div>
+  <div class="sheet" role="dialog" aria-modal="true">
+    <div class="sheet-handle"></div>
+    <div id="sheetBody"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<!-- Pembaca Al-Qur'an: layar penuh, di luar #view -->
+<div id="quran" class="qr-wrap" hidden>
+  <header class="qr-top">
+    <button class="qr-icon" data-qr="back" aria-label="Kembali">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <div class="qr-top-main">
+      <div class="qr-title" id="qrTitle">Al-Qur'an</div>
+      <div class="qr-sub" id="qrSub"></div>
+    </div>
+    <button class="qr-icon" id="qrMark" data-qr="mark" hidden aria-label="Tandai ayat">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z"/></svg>
+    </button>
+    <button class="qr-icon" data-qr="close" aria-label="Tutup">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </header>
+  <div class="qr-body" id="qrBody"></div>
+  <footer class="qr-foot" id="qrFoot" hidden>
+    <div class="qr-foot-l">
+      <b>Tilawah hari ini</b>
+      <span id="qrFootSub">0 halaman</span>
+    </div>
+    <div class="qr-foot-ctrl">
+      <button data-qr="pages" data-step="-1" aria-label="Kurangi">−</button>
+      <span id="qrFootN">0</span>
+      <button data-qr="pages" data-step="1" aria-label="Tambah">+</button>
+    </div>
+  </footer>
+</div>
+
+<div id="onboard" class="onboard" hidden></div>
+
+<!-- Gerbang awal: sambutan, mode jelajah, login -->
+<div id="gate" class="gate" hidden></div>
+
+<script src="js/icons.js?v=19"></script>
+<script src="js/foods.js?v=19"></script>
+<script src="js/foods-more.js?v=19"></script>
+<script src="js/plate.js?v=19"></script>
+<script src="js/engine.js?v=19"></script>
+<script src="js/routines.js?v=19"></script>
+<script src="js/schedule.js?v=19"></script>
+<script src="js/cycle.js?v=19"></script>
+<script src="js/prayer.js?v=19"></script>
+<script src="js/hijri.js?v=19"></script>
+<script src="js/quran.js?v=19"></script>
+<script src="js/places.js?v=19"></script>
+<script src="js/weather.js?v=19"></script>
+<script src="js/notify.js?v=19"></script>
+<script src="js/mascot.js?v=19"></script>
+<script src="js/store.js?v=19"></script>
+<script src="js/monetra.js?v=19"></script>
+<script src="js/cloud.js?v=19"></script>
+<script src="js/gate.js?v=19"></script>
+<script src="js/community.js?v=19"></script>
+<script src="js/admin.js?v=19"></script>
+<script src="js/app.js?v=19"></script>
+<script>
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', function(){
+    navigator.serviceWorker.register('sw.js').catch(function(){});
+  });
+}
+</script>
+</body>
+</html>

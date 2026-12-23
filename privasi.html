@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="only light">
+<meta name="supported-color-schemes" content="light">
+<title>Kebijakan Privasi — SYLA</title>
+<meta name="description" content="Kebijakan privasi SYLA: data apa yang disimpan, dipakai untuk apa, dan bagaimana menghapusnya.">
+<meta name="theme-color" content="#f2efe9">
+<link rel="icon" href="icons/favicon.svg?v=19" type="image/svg+xml">
+<style>
+  :root{
+    color-scheme:light;
+    --bg:#f2efe9; --card:#ffffff; --ink:#1b2a5e; --muted:#5c6685;
+    --accent:#8296d6; --line:#e2ded6; --soft:#edf0fa;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:"Plus Jakarta Sans","Segoe UI",system-ui,-apple-system,sans-serif;
+    font-size:15px; line-height:1.65;
+    padding:20px 16px 48px;
+  }
+  .wrap{max-width:720px; margin:0 auto}
+  .top{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:16px}
+  .brand{
+    display:inline-flex; align-items:center; gap:8px;
+    font-weight:800; letter-spacing:.06em; font-size:15px; color:var(--ink);
+    text-decoration:none;
+  }
+  .brand-dot{width:10px; height:10px; border-radius:50%; background:var(--accent)}
+  .back{
+    font-size:13px; font-weight:700; color:var(--ink); text-decoration:none;
+    background:var(--card); border:1px solid var(--line); border-radius:999px;
+    padding:7px 14px;
+  }
+  .card{
+    background:var(--card); border:1px solid var(--line); border-radius:22px;
+    padding:24px 22px; box-shadow:0 8px 24px rgba(27,42,94,.06);
+  }
+  h1{margin:0 0 4px; font-size:24px; line-height:1.25; letter-spacing:-.01em}
+  .meta{margin:0 0 18px; font-size:13px; color:var(--muted)}
+  h2{margin:22px 0 6px; font-size:16px; line-height:1.35}
+  p{margin:0 0 10px}
+  ul{margin:0 0 10px; padding-left:20px}
+  li{margin:0 0 4px}
+  a{color:var(--ink); font-weight:600}
+  .note{
+    background:var(--soft); border-radius:14px; padding:12px 14px; margin:14px 0 4px;
+    font-size:13.5px; color:var(--ink);
+  }
+  footer{margin-top:16px; text-align:center; font-size:12px; color:var(--muted)}
+  @media (min-width:760px){
+    body{padding-top:36px}
+    .card{padding:32px 34px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <a class="brand" href="./"><span class="brand-dot"></span>SYLA</a>
+    <a class="back" href="./">Kembali ke aplikasi</a>
+  </div>
+
+  <main class="card">
+    <h1>Kebijakan Privasi</h1>
+    <p class="meta">Berlaku sejak 23 Desember 2026 · SYLA (Smart Your Life Assistant) · mysyla.my.id</p>
+
+    <p>SYLA adalah asisten pribadi untuk mencatat diet, jadwal, ibadah, kebiasaan harian, dan keuangan (Monetra). Kami berusaha menyimpan data sesedikit mungkin dan sejelas mungkin. Ringkasnya: <strong>data utamamu tersimpan di perangkatmu sendiri</strong>; server hanya dipakai bila kamu membuat akun dan menyinkronkan data.</p>
+
+    <h2>1. Data yang kamu buat di aplikasi</h2>
+    <p>Catatan harian, target, jadwal, catatan keuangan Monetra, dan pengaturan disimpan di penyimpanan lokal browser/HP-mu (localStorage). Data ini tidak dikirim ke server kami, kecuali kamu masuk ke akun SYLA dan fitur sinkronisasi menyimpannya untukmu.</p>
+
+    <h2>2. Akun SYLA</h2>
+    <ul>
+      <li><strong>Daftar dengan email:</strong> kami menyimpan nama dan alamat email, serta password dalam bentuk hash (bcrypt). Password aslimu tidak pernah kami simpan dan tidak bisa dibaca pengelola.</li>
+      <li><strong>Daftar dengan Google:</strong> kami menerima nama, alamat email, dan tautan foto profil dari Google. Foto profil tidak disimpan. SYLA tidak meminta akses ke Gmail, Drive, kontak, atau data Google lainnya.</li>
+      <li><strong>Sesi masuk:</strong> token acak disimpan di server (masa berlaku 60 hari) dan di perangkatmu agar kamu tidak perlu masuk ulang. Keluar (logout) menghapus token tersebut.</li>
+    </ul>
+
+    <h2>3. Sinkronisasi data</h2>
+    <p>Jika kamu memakai akun dan sinkronisasi, salinan data aplikasimu yang sudah dikompresi (gzip, maksimal 1,5 MB per akun) disimpan di database server kami. Tujuannya satu: memulihkan datamu saat ganti HP atau membersihkan browser.</p>
+
+    <h2>4. Kritik dan saran</h2>
+    <p>Saat mengirim pesan lewat fitur kritik &amp; saran, kami menyimpan isi pesan, jenisnya, kontak yang kamu isi (opsional), nama, versi aplikasi, alamat IP, dan user-agent peramban. Data ini hanya dipakai untuk menanggapi masukan dan mencegah spam.</p>
+
+    <h2>5. Yang tidak kami lakukan</h2>
+    <ul>
+      <li>Tidak ada iklan dan tidak ada penjualan atau penyewaan data ke pihak lain.</li>
+      <li>Tidak ada cookie iklan, analitik pihak ketiga, atau pelacak.</li>
+      <li>Satu-satunya sumber daya pihak ketiga yang dimuat adalah skrip Masuk dengan Google (<code>accounts.google.com</code>) saat kamu memilih daftar/masuk dengan Google. Penggunaan layanan Google tunduk pada kebijakan privasi Google.</li>
+      <li>Data tidak kami pakai untuk melatih model apa pun.</li>
+    </ul>
+
+    <h2>6. Keamanan</h2>
+    <p>Situs dilayani lewat HTTPS. Akses database dibatasi untuk aplikasi, dan password disimpan sebagai hash. Namun tidak ada sistem yang 100% aman; jaga kerahasiaan password dan perangkatmu.</p>
+
+    <h2>7. Penyimpanan dan penghapusan</h2>
+    <ul>
+      <li><strong>Data lokal</strong> terhapus bila kamu menghapus data situs di browser atau menghapus aplikasi dari perangkat.</li>
+      <li><strong>Data akun dan sinkronisasi</strong> dapat dihapus dengan mengirim permintaan dari email yang terdaftar ke <a href="mailto:renyrs13@gmail.com">renyrs13@gmail.com</a> dengan subjek “Hapus Akun SYLA”. Kami proses paling lambat 7 hari kerja.</li>
+      <li>Keluar (logout) saja tidak menghapus data di server.</li>
+    </ul>
+
+    <h2>8. Anak-anak</h2>
+    <p>SYLA tidak ditujukan untuk anak di bawah 13 tahun. Jika kamu orang tua/wali dan mengetahui anakmu membuat akun, hubungi kami agar akunnya dihapus.</p>
+
+    <h2>9. Perubahan kebijakan</h2>
+    <p>Kebijakan ini dapat diperbarui sewaktu-waktu. Perubahan penting akan dicantumkan di halaman ini beserta tanggal berlakunya.</p>
+
+    <h2>10. Kontak</h2>
+    <p>Pertanyaan tentang privasi: <a href="mailto:renyrs13@gmail.com">renyrs13@gmail.com</a>.</p>
+
+    <div class="note">Lihat juga <a href="ketentuan.html">Ketentuan Penggunaan</a>.</div>
+  </main>
+
+  <footer>SYLA — Smart Your Life Assistant</footer>
+</div>
+</body>
+</html>
