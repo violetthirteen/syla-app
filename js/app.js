@@ -559,11 +559,12 @@ function obBmiIdleHTML(){
 }
 function obBmiResultHTML(h, w){
   const bmiV = Engine.bmi(w, h), cls = Engine.bmiClass(bmiV);
+  const obese = cls.id === 'obes1' || cls.id === 'obes2';
   return `
     <div class="ob-bmi-val"><b>${num(bmiV,1)}</b><span>BMI</span></div>
     <div class="ob-bmi-info">
       <b>${esc(cls.label)}</b>
-      <span>Tinggi ${num(h,0)} cm · berat ${num(w,1)} kg · dihitung otomatis.</span>
+      <span>Tinggi ${num(h,0)} cm · berat ${num(w,1)} kg · dihitung otomatis.${obese ? ' Termasuk obesitas — sebaiknya konsultasi ke tenaga kesehatan.' : ''}</span>
     </div>`;
 }
 function obBmiNextBtn(busyText){
@@ -585,12 +586,15 @@ function obBmiCancelNext(){
   obPendingNext = false;
   obBmiNextBtn('');
 }
+function parseNumInput(v){
+  return parseFloat(String(v == null ? '' : v).replace(',', '.'));
+}
 function obBmiKick(){
   clearTimeout(obBmiTimer);
   const box = document.getElementById('obBmi');
   if(!box) return;
-  const h = parseFloat((document.getElementById('obHeight') || {}).value);
-  const w = parseFloat((document.getElementById('obWeight') || {}).value);
+  const h = parseNumInput((document.getElementById('obHeight') || {}).value);
+  const w = parseNumInput((document.getElementById('obWeight') || {}).value);
   const valid = isFinite(h) && isFinite(w) && h >= 100 && h <= 250 && w >= 20 && w <= 300;
   const seq = ++obBmiSeq;
   if(!valid){
@@ -607,8 +611,17 @@ function obBmiKick(){
     if(seq !== obBmiSeq) return;
     const el = document.getElementById('obBmi');
     if(!el) return;
-    el.className = 'ob-bmi ok';
+    const cls = Engine.bmiClass(Engine.bmi(w, h));
+    const obese = cls.id === 'obes1' || cls.id === 'obes2';
+    el.className = 'ob-bmi ok' + (obese ? ' is-obese' : '');
     el.innerHTML = obBmiResultHTML(h, w);
+    /* Di layar HP, keyboard bisa menutupi kotak hasil BMI — gulir agar
+       hasilnya benar-benar terlihat begitu muncul. */
+    try{
+      const vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight || 0;
+      const r = el.getBoundingClientRect();
+      if(vh && (r.bottom > vh - 8 || r.top < 8)) el.scrollIntoView({ block:'nearest', behavior:'smooth' });
+    }catch(_e){}
     /* Bila tadi pengguna langsung menekan Lanjut, lanjutkan ke langkah
        berikutnya setelah hasil BMI sempat terlihat. */
     if(obPendingNext){
@@ -754,9 +767,9 @@ function obCollect(){
   if(ob.step === 2){
     const hs = $('#obHeight') ? $('#obHeight').value : '';
     const ws = $('#obWeight') ? $('#obWeight').value : '';
-    const h = hs !== '' ? +hs : NaN;
-    const w = ws !== '' ? +ws : NaN;
-    const t = $('#obTarget') && $('#obTarget').value !== '' ? +$('#obTarget').value : 0;
+    const h = hs !== '' ? parseNumInput(hs) : NaN;
+    const w = ws !== '' ? parseNumInput(ws) : NaN;
+    const t = $('#obTarget') && $('#obTarget').value !== '' ? parseNumInput($('#obTarget').value) : 0;
     if(isNaN(h)) return obFail('Tinggi badan belum diisi. Isi dulu, ya.', 'obHeight');
     if(h < 130 || h > 220) return obFail('Tinggi badan harus antara 130 dan 220 cm.', 'obHeight');
     if(isNaN(w)) return obFail('Berat badan belum diisi. Isi dulu, ya.', 'obWeight');
@@ -2535,6 +2548,7 @@ function openActivity(){
 
 function openWeight(){
   const p = P();
+  const idle = '<span class="ob-bmi-idle-t">Isi berat badan — BMI dan kategorinya akan muncul di sini.</span>';
   openSheet('Catat berat badan', 'Timbang di waktu yang sama tiap hari (pagi setelah toilet) untuk data yang konsisten.', `
     <div class="field">
       <label class="field-label">Berat (kg)</label>
@@ -2544,11 +2558,39 @@ function openWeight(){
       </div>
       <div class="field-hint">Hari ini: ${fmtLong(Store.todayKey())}</div>
     </div>
+    <div class="ob-bmi idle" id="weightBmi" aria-live="polite">${idle}</div>
     <div class="btn-row">
       <button class="btn ghost" data-close="1">Batal</button>
       <button class="btn" data-save-weight="1">Simpan</button>
     </div>
   `);
+  const inp = $('#weightInput');
+  const box = $('#weightBmi');
+  const update = () => {
+    if(!inp || !box) return;
+    const raw = String(inp.value || '').trim();
+    const w = parseNumInput(raw);
+    const h = +p.height;
+    if(raw === '' || !isFinite(w) || w < 25 || w > 250 || !isFinite(h) || h <= 0){
+      box.className = 'ob-bmi idle';
+      box.innerHTML = idle;
+      return;
+    }
+    const bmiV = Engine.bmi(w, h), cls = Engine.bmiClass(bmiV);
+    const obese = cls.id === 'obes1' || cls.id === 'obes2';
+    box.className = 'ob-bmi ok' + (obese ? ' is-obese' : '');
+    box.innerHTML = `
+      <div class="ob-bmi-val"><b>${num(bmiV,1)}</b><span>BMI</span></div>
+      <div class="ob-bmi-info">
+        <b>${esc(cls.label)}</b>
+        <span>Tinggi ${num(h,0)} cm · berat ${num(w,1)} kg.${obese ? ' Termasuk obesitas — sebaiknya konsultasi ke tenaga kesehatan.' : ''}</span>
+      </div>`;
+  };
+  if(inp){
+    update();
+    inp.addEventListener('input', update);
+    inp.addEventListener('change', update);
+  }
 }
 
 /* ======================================================================
@@ -8460,7 +8502,7 @@ function saveActivity(){
 }
 
 function saveWeight(){
-  const v = +$('#weightInput').value;
+  const v = parseNumInput($('#weightInput') ? $('#weightInput').value : '');
   if(!v || v < 25 || v > 250){ toast('Berat tidak valid'); return; }
   Store.updateDay(Store.todayKey(), d => { d.weight = v; });
   Store.setProfile({ weight: v });
@@ -8660,6 +8702,7 @@ function init(){
   $('#onboard').addEventListener('click', onViewClick);
   $('#onboard').addEventListener('input', onObInput);
   $('#onboard').addEventListener('input', onObBmiInput);
+  $('#onboard').addEventListener('change', onObBmiInput);
   $('#onboard').addEventListener('touchstart', onObTouchStart, { passive:true });
   $('#onboard').addEventListener('touchend', onObTouchEnd, { passive:true });
   $('#onboard').addEventListener('touchcancel', () => { obTouch = null; }, { passive:true });

@@ -4,7 +4,7 @@
    fallback ke cache saat offline. Ini mencegah aplikasi nyangkut di versi lama.
    ========================================================================== */
 
-const CACHE = 'syla-v19';
+const CACHE = 'syla-v20';
 
 const CORE = [
   './',

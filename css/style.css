@@ -3815,6 +3815,9 @@ html[data-sex="female"] .ob-load-bar i{background-image:linear-gradient(90deg, v
 }
 .ob-bmi.loading{border-color:transparent; background:linear-gradient(135deg, var(--load-soft), var(--card) 70%); box-shadow:0 0 0 1.5px rgb(var(--load-rgb) / .16) inset, 0 10px 22px -18px rgb(var(--load-rgb) / .6);}
 .ob-bmi.ok{border-color:var(--line-card); background:linear-gradient(135deg, var(--load-soft), var(--card) 78%); animation:obBmiIn .32s cubic-bezier(.22,1.2,.36,1) both;}
+.ob-bmi.is-obese{border-color:var(--red-soft); background:linear-gradient(135deg, var(--red-soft), var(--card) 80%);}
+.ob-bmi.is-obese .ob-bmi-val b, .ob-bmi.is-obese .ob-bmi-info b{color:var(--red);}
+.ob-bmi.is-obese .ob-bmi-val{border-right-color:var(--red-soft);}
 .ob-bmi.idle{border-style:dashed;}
 .ob-bmi-idle-t{color:var(--ink-3); font-size:12px;}
 .ob-mini-spin{

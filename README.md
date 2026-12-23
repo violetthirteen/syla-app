@@ -1,4 +1,4 @@
-# SYLA — Smart Your Life Assistant
+﻿# SYLA — Smart Your Life Assistant
 
 Asisten pribadi **diet, kalori, puasa intermiten, jadwal harian, ibadah,
 catatan uang Monetra, dan progres** — dibuat netral untuk siapa saja. Perhitungan siklus haid tetap
@@ -80,7 +80,7 @@ klien, tanpa framework, ditambah backend PHP 8 + MySQL opsional di folder
    hybrid SVG. Ekspresi maskot dipilih dari data nyata (`js/mascot.js`).
 5. **Offline (PWA).** `sw.js` melakukan precache aset inti dan memakai strategi
    *network-first* dengan fallback cache, sehingga aplikasi tetap jalan tanpa
-   internet. Tautan CSS/JS memakai query versi (`?v=19`) agar pembaruan
+   internet. Tautan CSS/JS memakai query versi (`?v=20`) agar pembaruan
    langsung terbaca.
 
 ### Cara Menjalankan Aplikasi
@@ -428,8 +428,8 @@ memakai gambar yang sesuai dengan jenis kelamin profil.
   sebentar, baru lanjut. Setelah tiap layar baru tampil ada jeda singkat (±0,4
   detik) yang mengabaikan tap ganda, jadi ketukan beruntun tidak bisa meloncati
   langkah 3 (Muslim/non-Muslim) atau langkah 4 (aktivitas).
-- **Cache-busting aset**: `index.html` memuat CSS/JS dengan `?v=19`
-  (`css/style.css?v=19`, `js/app.js?v=19`, dst.) supaya browser tidak memakai
+- **Cache-busting aset**: `index.html` memuat CSS/JS dengan `?v=20`
+  (`css/style.css?v=20`, `js/app.js?v=20`, dst.) supaya browser tidak memakai
   campuran HTML baru + JS/CSS lama dari cache HTTP (`max-age=3600`) setelah
   deploy. Naikkan angka versi ini bersamaan dengan `CACHE` di `sw.js` setiap
   deploy besar.
