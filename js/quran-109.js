@@ -1,0 +1,7 @@
+/* Dibuat otomatis oleh tools/split-quran.js. Ayat surat 109. */
+(function(){
+'use strict';
+window.QURAN = window.QURAN || {};
+window.QURAN.ayat = window.QURAN.ayat || {};
+window.QURAN.ayat[109] = [["قُلْ يٰٓاَيُّهَا الْكٰفِرُوْنَۙ","Qul yā ayyuhal-kāfirūn(a).","Katakanlah (Nabi Muhammad), “Wahai orang-orang kafir,"],["لَآ اَعْبُدُ مَا تَعْبُدُوْنَۙ","Lā a‘budu mā ta‘budūn(a).","aku tidak akan menyembah apa yang kamu sembah."],["وَلَآ اَنْتُمْ عٰبِدُوْنَ مَآ اَعْبُدُۚ","Wa lā antum ‘ābidūna mā a‘bud(u).","Kamu juga bukan penyembah apa yang aku sembah."],["وَلَآ اَنَا۠ عَابِدٌ مَّا عَبَدْتُّمْۙ","Wa lā ana ‘ābidum mā ‘abattum.","Aku juga tidak pernah menjadi penyembah apa yang kamu sembah."],["وَلَآ اَنْتُمْ عٰبِدُوْنَ مَآ اَعْبُدُۗ","Wa lā antum ‘ābidūna mā a‘bud(u).","Kamu tidak pernah (pula) menjadi penyembah apa yang aku sembah."],["لَكُمْ دِيْنُكُمْ وَلِيَ دِيْنِ ࣖ","Lakum dīnukum wa liya dīn(i).","Untukmu agamamu dan untukku agamaku.”"]];
+})();

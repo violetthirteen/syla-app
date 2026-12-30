@@ -1,4 +1,4 @@
-/* ==========================================================================
+﻿/* ==========================================================================
    store.js — Penyimpanan lokal (localStorage) + backup/restore
    Data disimpan di perangkat. iOS kadang menghapus data situs yang lama
    tidak dibuka, jadi tersedia Export/Import JSON.
@@ -34,6 +34,7 @@ const Store = (function(){
     profile: null,
     settings: {
       lastTab:'hari',
+      theme:'light',    /* 'light' | 'dark' | 'auto' — tema tampilan (auto = ikut sistem HP) */
       prayer: null,     /* { method, asr, city:{name,lat,lng,tz}, hijriOffset, notify, preMin } */
       mascot: null,     /* { mode:'auto'|'manual', key } */
       lastBackupAt: null,   /* ISO waktu ekspor terakhir */
@@ -169,10 +170,18 @@ const Store = (function(){
   function getSettings(){ return state.settings; }
   function setSetting(k, v){ state.settings[k] = v; save(); }
 
+  /* Tema tampilan: 'light' | 'dark' | 'auto' (ikut sistem HP).
+     Nilai lama/asing dianggap 'light' supaya tampilan tetap normal. */
+  function getTheme(){
+    const t = state.settings && state.settings.theme;
+    return (t === 'dark' || t === 'auto') ? t : 'light';
+  }
+
   /* ==========================================================================
-     AL-QUR'AN: posisi terakhir, penanda ayat, tanda khatam
+     AL-QUR'AN: posisi terakhir, penanda ayat, tanda khatam, target & log tilawah
      Disimpan di settings.quran supaya ikut backup/restore.
-       { last:{s,a}|null, marks:{s:a}, khatam:{s:1}, showLatin, showArti }
+       { last:{s,a}|null, marks:{s:a}, khatam:{s:1}, showLatin, showArti,
+         target: ayat/hari (0 = tanpa target), log:{'YYYY-MM-DD': jumlah ayat} }
      ========================================================================== */
 
   function normalizeQuran(v){
@@ -199,8 +208,22 @@ const Store = (function(){
       if(okSurah(n) && src.khatam[k]) khatam[n] = 1;
     });
 
+    /* Target tilawah harian (ayat). Belum diatur → 5 ayat; 0 = target mati. */
+    const tRaw = Math.round(+(src.target));
+    const target = Number.isFinite(tRaw) && tRaw >= 0 && tRaw <= 300 ? tRaw : 5;
+
+    /* Log ayat dibaca per hari, simpan 180 hari terakhir saja. */
+    const log = {};
+    Object.keys(src.log || {}).forEach(k => {
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
+      const n = Math.max(0, Math.min(2000, Math.round(+src.log[k] || 0)));
+      if(n > 0) log[k] = n;
+    });
+    const logKeys = Object.keys(log).sort();
+    while(logKeys.length > 180) delete log[logKeys.shift()];
+
     return {
-      last, marks, khatam,
+      last, marks, khatam, target, log,
       showLatin: src.showLatin !== false,
       showArti: src.showArti !== false,
     };
@@ -809,12 +832,36 @@ const Store = (function(){
     return setIbadah(key, { [group]: g });
   }
 
-  /* Statistik ibadah: sholat wajib 5 waktu dalam rentang N hari terakhir */
+  /* Hari haid: tanggal k dalam rentang haid, profil perempuan, dan pengaturan
+     "libur saat haid" tidak dimatikan (default aktif). Hari itu sholat fardhu
+     libur — tidak dihitung sebagai bolos. */
+  function isHaidKey(k){
+    const prof = state.profile || {};
+    if(!prof || prof.sex === 'male') return false;
+    const ps = (state.settings && state.settings.prayer) || {};
+    if(ps.haidLibur === false) return false;
+    const list = state.cycles || [];
+    if(!list.length) return false;
+    return list.some(c => Cycle.isBleedDay(c, k, k));
+  }
+
+  /* Statistik ibadah: sholat wajib 5 waktu dalam rentang N hari terakhir.
+     Hari haid dikecualikan dari keterisian (bukan "bolos"): tidak menambah
+     pembilang maupun penyebut sholat, tapi amalan lain tetap dihitung. */
   function ibadahStats(days){
     const keys = lastNDays(days || 7);
-    let prayers = 0, possible = 0, deeds = 0, pages = 0, fasts = 0, sunnah = 0;
+    let prayers = 0, possible = 0, deeds = 0, pages = 0, fasts = 0, sunnah = 0, haid = 0;
     keys.forEach(k => {
       const v = state.ibadah[k];
+      if(isHaidKey(k)){
+        haid++;
+        if(!v) return;
+        deeds += Object.keys(v.deeds || {}).length;
+        sunnah += Object.keys(v.sunnah || {}).length;
+        pages += v.pages || 0;
+        if(v.fast) fasts++;
+        return;
+      }
       if(!v) { possible += 5; return; }
       possible += 5;
       prayers += Object.keys(v.prayers || {}).length;
@@ -824,7 +871,7 @@ const Store = (function(){
       if(v.fast) fasts++;
     });
     return {
-      prayers, possible, deeds, pages, fasts, sunnah, days: keys.length,
+      prayers, possible, deeds, pages, fasts, sunnah, haid, days: keys.length,
       rate: possible ? prayers / possible : 0,
     };
   }
@@ -1500,7 +1547,8 @@ const Store = (function(){
     state.shopping = normalizeShoppingList(d.shopping);
     state.finance = normalizeFinance(d.finance);
     state.settings = Object.assign(state.settings, d.settings || {});
-    delete state.settings.theme;
+    /* Tema ikut tersalin; nilai yang tidak dikenal dinormalisasi ke 'light'
+       oleh getTheme() supaya tampilan tidak pernah rusak. */
     saveNow();
     return true;
   }
@@ -1555,7 +1603,7 @@ const Store = (function(){
     setMode, getMode, isGuest, clearMemory, wipe,
     dateKey, todayKey, parseKey, weekday,
     getProfile, hasProfile, setProfile, profileComplete,
-    getSettings, setSetting,
+    getSettings, setSetting, getTheme,
     getQuran, setQuran, normalizeQuran,
     ensureDay, getDay, getDayOrCreate, updateDay,
     daysInRange, lastNDays, latestWeight, allWeights,
@@ -1565,7 +1613,7 @@ const Store = (function(){
     getFasts, activeFast, startFast, endFast, updateFast, deleteFast, fastHours, fastStats, normalizeFast,
     getCycles, addCycle, updateCycle, deleteCycle, cycleOn, normalizeCycle,
     getCycleLog, getCycleLogs, setCycleLog, deleteCycleLog,
-    getIbadah, setIbadah, toggleIbadah, ibadahStats, ibadahStreak, normalizeIbadah,
+    getIbadah, setIbadah, toggleIbadah, isHaidKey, ibadahStats, ibadahStreak, normalizeIbadah,
     getMenus, addMenu, updateMenu, deleteMenu, touchMenu, normalizeMenu, MENU_SLOTS,
     getCustomFoods, getCustomFood, addCustomFood, updateCustomFood, deleteCustomFood,
     normalizeCustomFood, normalizeCustomFoods,

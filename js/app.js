@@ -1,4 +1,4 @@
-/* ==========================================================================
+﻿/* ==========================================================================
    app.js — Antarmuka & alur aplikasi (vanilla JS, tanpa framework)
    ========================================================================== */
 
@@ -9,6 +9,511 @@
 
 const $  = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+
+/* ---------- Pemasangan PWA & versi aplikasi ---------- */
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installPrompt = e;
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  toast('SYLA terpasang di layar utama');
+  render();
+});
+function appInstalled(){
+  return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+    navigator.standalone === true;
+}
+function appVersion(){
+  const sc = document.querySelector('script[src*="js/app.js"]');
+  const m = sc && String(sc.getAttribute('src') || '').match(/[?&]v=(\d+)/);
+  return m ? m[1] : '';
+}
+
+/* ---------- Kunci aplikasi (PIN) ----------
+   PIN disimpan hanya di perangkat ini (localStorage untuk data lokal,
+   sessionStorage untuk mode jelajah) dan TIDAK ikut sinkron/backup.
+   Tujuannya menjaga data pribadi saat HP dipinjam orang lain; ini bukan
+   enkripsi isi penyimpanan. Kode pemulihan 8 karakter ditampilkan sekali
+   saat PIN dibuat. */
+const LOCK_KEY = 'syla.lock';
+const LOCK_TIMEOUTS = [
+  { v: 0, label: 'Segera saat pindah aplikasi' },
+  { v: 1, label: '1 menit' },
+  { v: 3, label: '3 menit' },
+  { v: 5, label: '5 menit' },
+  { v: 15, label: '15 menit' },
+];
+let lockActive = false;
+let lockBgAt = 0;
+let lockFails = 0;
+let lockBlockedUntil = 0;
+
+function lockStorage(){
+  try { return Store.isGuest() ? sessionStorage : localStorage; } catch(_){ return localStorage; }
+}
+function getLockCfg(){
+  try {
+    const raw = lockStorage().getItem(LOCK_KEY);
+    if(!raw) return null;
+    const c = JSON.parse(raw);
+    if(!c || c.enabled !== true || !c.salt || !c.hash) return null;
+    return {
+      enabled: true,
+      salt: String(c.salt),
+      hash: String(c.hash),
+      recSalt: String(c.recSalt || ''),
+      recHash: String(c.recHash || ''),
+      timeout: Math.max(0, Math.min(120, +c.timeout || 0)),
+    };
+  } catch(_){ return null; }
+}
+function saveLockCfg(cfg){
+  try {
+    if(cfg) lockStorage().setItem(LOCK_KEY, JSON.stringify(cfg));
+    else lockStorage().removeItem(LOCK_KEY);
+  } catch(_){}
+}
+function lockTimeoutLabel(v){
+  const t = LOCK_TIMEOUTS.find(x => x.v === +v);
+  return t ? t.label : '1 menit';
+}
+function lockApplyTopbar(){
+  const b = document.getElementById('btnLock');
+  if(b) b.hidden = !getLockCfg();
+}
+function lockBytesHex(len){
+  const a = new Uint8Array(len);
+  if(window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
+  else for(let i = 0; i < len; i++) a[i] = Math.floor(Math.random() * 256);
+  return Array.from(a).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function lockRecoveryCode(){
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const buf = new Uint8Array(8);
+  if(window.crypto && crypto.getRandomValues) crypto.getRandomValues(buf);
+  else for(let i = 0; i < 8; i++) buf[i] = Math.floor(Math.random() * 256);
+  let out = '';
+  for(let i = 0; i < 8; i++) out += chars[buf[i] % chars.length];
+  return out;
+}
+function normRecovery(s){
+  return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+async function lockDigest(secret, salt){
+  const text = 'syla|' + salt + '|' + secret;
+  if(window.crypto && crypto.subtle && window.TextEncoder){
+    try {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return 's:' + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    } catch(_){}
+  }
+  /* Cadangan bila Web Crypto tidak tersedia (mis. dibuka lewat http LAN). */
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+  for(let r = 0; r < 300; r++){
+    const t = r === 0 ? text : (h1.toString(16) + '|' + r + '|' + text);
+    for(let i = 0; i < t.length; i++){
+      const c = t.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (c + r), 0x85ebca6b) >>> 0;
+    }
+  }
+  return 'f:' + h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+}
+async function verifyLockSecret(secret, salt, hash){
+  if(!salt || !hash) return false;
+  try { return (await lockDigest(String(secret), String(salt))) === String(hash); }
+  catch(_){ return false; }
+}
+async function buildLockCfg(pin, timeout){
+  const salt = lockBytesHex(16);
+  const hash = await lockDigest(pin, salt);
+  const recovery = lockRecoveryCode();
+  const recSalt = lockBytesHex(16);
+  const recHash = await lockDigest(recovery, recSalt);
+  return {
+    cfg: { enabled: true, salt, hash, recSalt, recHash, timeout: Math.max(0, Math.min(120, +timeout || 0)) },
+    recovery,
+  };
+}
+
+function lockShowError(msg){
+  const err = document.getElementById('lockErr');
+  if(err) err.textContent = msg || '';
+  const inp = document.getElementById('lockPin');
+  if(inp && msg){
+    inp.classList.remove('bad');
+    void inp.offsetWidth;
+    inp.classList.add('bad');
+  }
+}
+
+function showLockScreen(){
+  const cfg = getLockCfg();
+  if(!cfg) return;
+  const el = document.getElementById('lock');
+  if(lockActive && el && !el.hidden) return;
+  lockActive = true;
+  /* Tutup lapisan lain supaya isi aplikasi tidak ikut terlihat. */
+  try { const sh = document.getElementById('sheet'); if(sh && !sh.hidden) closeSheet(); } catch(_){}
+  try { const qr = document.getElementById('quran'); if(qr && !qr.hidden) quranClose(); } catch(_){}
+  const app = document.getElementById('app');
+  if(app){ app.setAttribute('inert', ''); app.setAttribute('aria-hidden', 'true'); }
+  document.body.classList.add('lock-open');
+  if(el) el.hidden = false;
+  const inp = document.getElementById('lockPin');
+  if(inp){ inp.value = ''; inp.classList.remove('bad'); }
+  const err = document.getElementById('lockErr');
+  if(err) err.textContent = '';
+  setTimeout(() => {
+    const i = document.getElementById('lockPin');
+    if(i && lockActive){ try { i.focus(); } catch(_){} }
+  }, 70);
+}
+
+function hideLockScreen(silent){
+  const was = lockActive;
+  lockActive = false;
+  lockBgAt = 0;
+  const el = document.getElementById('lock');
+  if(el) el.hidden = true;
+  const app = document.getElementById('app');
+  if(app){ app.removeAttribute('inert'); app.removeAttribute('aria-hidden'); }
+  document.body.classList.remove('lock-open');
+  const inp = document.getElementById('lockPin');
+  if(inp) inp.value = '';
+  const err = document.getElementById('lockErr');
+  if(err) err.textContent = '';
+  lockFails = 0;
+  lockBlockedUntil = 0;
+  if(was && !silent && Store.hasProfile()){
+    const appEl = document.getElementById('app');
+    if(appEl && !appEl.hidden){ try { render(); } catch(_){} }
+  }
+}
+
+/* Saat halaman dibuka/dimuat ulang, kunci PIN selalu diminta. */
+function maybeLockOnStart(){
+  if(!getLockCfg()) return false;
+  lockBgAt = 0;
+  showLockScreen();
+  return true;
+}
+
+function lockNow(){
+  if(!getLockCfg()){ toast('Kunci PIN belum aktif'); return; }
+  lockBgAt = 0;
+  showLockScreen();
+}
+
+/* Pindah aplikasi / layar mati: tutup pratinjau isi aplikasi dengan layar kunci.
+   Bila kembali sebelum batas waktu, kunci dibuka tanpa mengetik PIN lagi. */
+function lockOnHidden(){
+  if(!getLockCfg()) return;
+  showLockScreen();
+  lockBgAt = Date.now();
+}
+function lockOnVisible(){
+  const cfg = getLockCfg();
+  if(!cfg) return false;
+  if(!lockActive) return false;
+  const mins = +cfg.timeout || 0;
+  const elapsed = lockBgAt ? (Date.now() - lockBgAt) : Infinity;
+  if(lockBgAt && mins > 0 && elapsed < mins * 60000){
+    hideLockScreen(true);
+    return false;
+  }
+  lockBgAt = 0;
+  const inp = document.getElementById('lockPin');
+  if(inp) setTimeout(() => { try { inp.focus(); } catch(_){} }, 80);
+  return true;
+}
+
+async function onLockSubmit(e){
+  if(e && e.preventDefault) e.preventDefault();
+  const cfg = getLockCfg();
+  if(!cfg){ hideLockScreen(); return; }
+  const inp = document.getElementById('lockPin');
+  const err = document.getElementById('lockErr');
+  const pin = String(inp ? inp.value : '').trim();
+  if(lockBlockedUntil && Date.now() < lockBlockedUntil){
+    const sec = Math.ceil((lockBlockedUntil - Date.now()) / 1000);
+    lockShowError('Terlalu banyak percobaan. Coba lagi dalam ' + sec + ' detik.');
+    return;
+  }
+  if(!/^\d{4,6}$/.test(pin)){
+    lockShowError('PIN harus 4–6 angka.');
+    if(inp) try { inp.focus(); } catch(_){}
+    return;
+  }
+  const btn = document.getElementById('lockSubmit');
+  if(btn) btn.disabled = true;
+  const ok = await verifyLockSecret(pin, cfg.salt, cfg.hash);
+  if(btn) btn.disabled = false;
+  if(!ok){
+    lockFails++;
+    if(inp){ inp.value = ''; try { inp.focus(); } catch(_){} }
+    if(lockFails >= 5){
+      lockFails = 0;
+      lockBlockedUntil = Date.now() + 30000;
+      lockShowError('Terlalu banyak percobaan. Coba lagi dalam 30 detik.');
+    } else {
+      lockShowError('PIN salah. Coba lagi.');
+    }
+    return;
+  }
+  hideLockScreen();
+  toast('Aplikasi dibuka');
+}
+
+/* Bersihkan semua jejak SYLA di perangkat ini lalu muat ulang ke gerbang.
+   Dipakai tombol keluar akun dan tombol darurat di layar lupa PIN. */
+async function wipeDeviceAndReload(){
+  try { if(window.Cloud && Cloud.loggedIn()) await Cloud.logout(); } catch(_){}
+  try {
+    [localStorage, sessionStorage].forEach(st => {
+      for(let i = st.length - 1; i >= 0; i--){
+        const k = st.key(i);
+        if(k && k.indexOf('syla.') === 0) st.removeItem(k);
+      }
+    });
+  } catch(_){}
+  try { Store.setMode('local'); Store.wipe(); } catch(_){}
+  try { document.getElementById('app').hidden = true; } catch(_){}
+  location.replace(location.pathname);
+}
+
+function openForgotPinSheet(){
+  const cfg = getLockCfg();
+  if(!cfg){ hideLockScreen(); return; }
+  const loggedIn = !!(window.Cloud && Cloud.loggedIn());
+  const escLabel = loggedIn
+    ? 'Keluar dari akun di perangkat ini'
+    : (Store.isGuest() ? 'Hapus data jelajah & mulai ulang' : 'Hapus data di perangkat ini & mulai ulang');
+  openSheet('Lupa PIN', 'Masukkan kode pemulihan 8 karakter yang ditampilkan saat kunci PIN diaktifkan.', `
+    <form id="lockForgotForm" autocomplete="off">
+      <div class="field">
+        <label class="field-label" for="lockRecCode">Kode pemulihan</label>
+        <input class="input" id="lockRecCode" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="Contoh: K7M2-P9QX" style="letter-spacing:2px; text-transform:uppercase">
+      </div>
+      <div id="lockRecErr" class="lock-inline-err" role="alert"></div>
+      <button type="submit" class="btn block" id="lockRecBtn">Buka dengan kode pemulihan</button>
+    </form>
+    <div class="field-hint" style="margin-top:10px">Kode pemulihan hanya ditampilkan sekali saat PIN dibuat. Jika kode juga hilang, kamu harus keluar/hapus data lokal untuk membuka aplikasi.</div>
+    <button type="button" class="btn block ghost sm" id="lockEscapeBtn" style="margin-top:12px;color:var(--red)">${esc(escLabel)}</button>
+  `);
+  const codeEl = $('#lockRecCode');
+  if(codeEl) codeEl.addEventListener('input', () => {
+    codeEl.value = normRecovery(codeEl.value).slice(0, 8);
+    const er = $('#lockRecErr'); if(er) er.textContent = '';
+  });
+  const form = $('#lockForgotForm');
+  if(form) form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const er = $('#lockRecErr');
+    const raw = normRecovery(codeEl ? codeEl.value : '');
+    if(raw.length !== 8){ if(er) er.textContent = 'Kode pemulihan terdiri dari 8 karakter.'; return; }
+    const btn = $('#lockRecBtn'); if(btn) btn.disabled = true;
+    const ok = await verifyLockSecret(raw, cfg.recSalt, cfg.recHash);
+    if(btn) btn.disabled = false;
+    if(!ok){ if(er) er.textContent = 'Kode pemulihan salah.'; return; }
+    closeSheet();
+    saveLockCfg(null);
+    lockFails = 0; lockBlockedUntil = 0;
+    hideLockScreen();
+    lockApplyTopbar();
+    toast('Kode pemulihan benar · PIN lama dinonaktifkan');
+    setTimeout(() => openLockSetupSheet('Kode pemulihan benar. Atur PIN baru, atau tutup jendela ini untuk memakai aplikasi tanpa PIN.'), 380);
+  });
+  const escapeBtn = $('#lockEscapeBtn');
+  if(escapeBtn) escapeBtn.addEventListener('click', () => {
+    const msg = loggedIn
+      ? 'Keluar dari akun di perangkat ini?\n\nData lokal (termasuk PIN) akan dihapus dan kamu perlu masuk lagi. Data akun di server tetap aman.'
+      : 'Hapus semua data di perangkat ini?\n\nTindakan ini tidak bisa dibatalkan dan semua catatan lokal akan hilang.';
+    if(!confirm(msg)) return;
+    toast(loggedIn ? 'Mengeluarkan akun…' : 'Menghapus data…');
+    wipeDeviceAndReload();
+  });
+}
+
+function showRecoverySheet(code, heading){
+  const pretty = code.slice(0, 4) + '-' + code.slice(4);
+  openSheet(heading || 'Kode pemulihan', 'Simpan kode ini di tempat aman. Kode hanya ditampilkan sekali dan dipakai untuk membuka kunci bila lupa PIN.', `
+    <div class="lock-recovery-box" id="lockRecCodeBox">${pretty}</div>
+    <button type="button" class="btn block soft sm" id="lockRecCopy" style="margin-bottom:8px">Salin kode</button>
+    <button type="button" class="btn block" id="lockRecDone">Sudah saya catat</button>
+    <div class="note warn" style="margin-top:12px">Jangan bagikan kode ini. Bila kode hilang dan PIN lupa, data lokal harus dihapus (data akun di server tetap aman).</div>
+  `);
+  const copyBtn = $('#lockRecCopy');
+  if(copyBtn) copyBtn.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(pretty); toast('Kode pemulihan disalin'); }
+    catch(_){ toast('Salin manual: ' + pretty); }
+  });
+  const done = $('#lockRecDone');
+  if(done) done.addEventListener('click', () => { closeSheet(); toast('Kunci PIN aktif'); });
+}
+
+function openLockSetupSheet(note){
+  const cur = getLockCfg();
+  const curTimeout = cur ? cur.timeout : 1;
+  openSheet('Aktifkan kunci PIN', 'Buat PIN 4–6 angka. PIN hanya tersimpan di perangkat ini dan tidak ikut sinkron ke akun.', `
+    ${note ? `<div class="note info" style="margin-bottom:12px">${esc(note)}</div>` : ''}
+    <form id="lockSetupForm" autocomplete="off" novalidate>
+      <div class="field">
+        <label class="field-label" for="lockNewPin">PIN baru</label>
+        <input class="input" id="lockNewPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="4–6 angka">
+      </div>
+      <div class="field">
+        <label class="field-label" for="lockNewPin2">Ulangi PIN</label>
+        <input class="input" id="lockNewPin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="Ulangi PIN">
+      </div>
+      <div class="field">
+        <label class="field-label" for="lockTimeout">Kunci otomatis</label>
+        <select class="select" id="lockTimeout">${LOCK_TIMEOUTS.map(t => `<option value="${t.v}" ${t.v === curTimeout ? 'selected' : ''}>${t.label}</option>`).join('')}</select>
+      </div>
+      <div id="lockSetupErr" class="lock-inline-err" role="alert"></div>
+      <button type="submit" class="btn block" id="lockSetupBtn">Aktifkan kunci PIN</button>
+    </form>
+    <div class="field-hint" style="margin-top:10px">Setelah aktif, kamu akan mendapat <b>kode pemulihan</b> satu kali. Simpan kode itu untuk membuka kunci bila lupa PIN.</div>
+  `);
+  ['lockNewPin', 'lockNewPin2'].forEach(id => {
+    const el = $('#' + id);
+    if(el) el.addEventListener('input', () => {
+      el.value = el.value.replace(/\D/g, '').slice(0, 6);
+      const er = $('#lockSetupErr'); if(er) er.textContent = '';
+    });
+  });
+  const form = $('#lockSetupForm');
+  if(form) form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const pin = String(($('#lockNewPin') || {}).value || '').trim();
+    const pin2 = String(($('#lockNewPin2') || {}).value || '').trim();
+    const timeout = +(($('#lockTimeout') || {}).value || 0);
+    const err = $('#lockSetupErr');
+    if(!/^\d{4,6}$/.test(pin)){ if(err) err.textContent = 'PIN harus 4–6 angka.'; return; }
+    if(pin !== pin2){ if(err) err.textContent = 'Ulangi PIN belum sama.'; return; }
+    const btn = $('#lockSetupBtn');
+    if(btn){ btn.disabled = true; btn.textContent = 'Menyiapkan…'; }
+    const built = await buildLockCfg(pin, timeout);
+    saveLockCfg(built.cfg);
+    lockFails = 0; lockBlockedUntil = 0; lockBgAt = 0;
+    lockApplyTopbar();
+    if(currentTab === 'atur'){ aturOpen = 'keamanan'; render(); }
+    showRecoverySheet(built.recovery, 'Kunci PIN aktif');
+  });
+}
+
+function openLockChangeSheet(){
+  const cfg = getLockCfg();
+  if(!cfg){ openLockSetupSheet(); return; }
+  openSheet('Ubah PIN', 'Masukkan PIN saat ini, lalu buat PIN baru. Kode pemulihan lama akan diganti dengan yang baru.', `
+    <form id="lockChangeForm" autocomplete="off" novalidate>
+      <div class="field">
+        <label class="field-label" for="lockCurPin">PIN saat ini</label>
+        <input class="input" id="lockCurPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="PIN saat ini">
+      </div>
+      <div class="field">
+        <label class="field-label" for="lockChgPin">PIN baru</label>
+        <input class="input" id="lockChgPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="4–6 angka">
+      </div>
+      <div class="field">
+        <label class="field-label" for="lockChgPin2">Ulangi PIN baru</label>
+        <input class="input" id="lockChgPin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password" placeholder="Ulangi PIN baru">
+      </div>
+      <div id="lockChangeErr" class="lock-inline-err" role="alert"></div>
+      <button type="submit" class="btn block" id="lockChangeBtn">Ubah PIN</button>
+    </form>
+  `);
+  ['lockCurPin', 'lockChgPin', 'lockChgPin2'].forEach(id => {
+    const el = $('#' + id);
+    if(el) el.addEventListener('input', () => {
+      el.value = el.value.replace(/\D/g, '').slice(0, 6);
+      const er = $('#lockChangeErr'); if(er) er.textContent = '';
+    });
+  });
+  const form = $('#lockChangeForm');
+  if(form) form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const curPin = String(($('#lockCurPin') || {}).value || '').trim();
+    const pin = String(($('#lockChgPin') || {}).value || '').trim();
+    const pin2 = String(($('#lockChgPin2') || {}).value || '').trim();
+    const err = $('#lockChangeErr');
+    if(!/^\d{4,6}$/.test(curPin)){ if(err) err.textContent = 'Masukkan PIN saat ini.'; return; }
+    if(!/^\d{4,6}$/.test(pin)){ if(err) err.textContent = 'PIN baru harus 4–6 angka.'; return; }
+    if(pin !== pin2){ if(err) err.textContent = 'Ulangi PIN baru belum sama.'; return; }
+    const btn = $('#lockChangeBtn'); if(btn){ btn.disabled = true; btn.textContent = 'Memeriksa…'; }
+    const ok = await verifyLockSecret(curPin, cfg.salt, cfg.hash);
+    if(!ok){ if(btn){ btn.disabled = false; btn.textContent = 'Ubah PIN'; } if(err) err.textContent = 'PIN saat ini salah.'; return; }
+    const built = await buildLockCfg(pin, cfg.timeout);
+    saveLockCfg(built.cfg);
+    lockFails = 0; lockBlockedUntil = 0; lockBgAt = 0;
+    lockApplyTopbar();
+    if(currentTab === 'atur'){ aturOpen = 'keamanan'; render(); }
+    showRecoverySheet(built.recovery, 'PIN berhasil diubah');
+  });
+}
+
+function openLockDisableSheet(){
+  const cfg = getLockCfg();
+  if(!cfg){ render(); return; }
+  openSheet('Matikan kunci PIN', 'Masukkan PIN saat ini untuk mematikan kunci aplikasi di perangkat ini.', `
+    <form id="lockDisableForm" autocomplete="off" novalidate>
+      <div class="field">
+        <label class="field-label" for="lockOffPin">PIN saat ini</label>
+        <input class="input" id="lockOffPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="PIN saat ini">
+      </div>
+      <div id="lockDisableErr" class="lock-inline-err" role="alert"></div>
+      <button type="submit" class="btn block danger" id="lockDisableBtn">Matikan kunci PIN</button>
+    </form>
+  `);
+  const inp = $('#lockOffPin');
+  if(inp) inp.addEventListener('input', () => {
+    inp.value = inp.value.replace(/\D/g, '').slice(0, 6);
+    const er = $('#lockDisableErr'); if(er) er.textContent = '';
+  });
+  const form = $('#lockDisableForm');
+  if(form) form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const pin = String(($('#lockOffPin') || {}).value || '').trim();
+    const err = $('#lockDisableErr');
+    if(!/^\d{4,6}$/.test(pin)){ if(err) err.textContent = 'Masukkan PIN saat ini.'; return; }
+    const btn = $('#lockDisableBtn'); if(btn){ btn.disabled = true; btn.textContent = 'Memeriksa…'; }
+    const ok = await verifyLockSecret(pin, cfg.salt, cfg.hash);
+    if(!ok){ if(btn){ btn.disabled = false; btn.textContent = 'Matikan kunci PIN'; } if(err) err.textContent = 'PIN salah.'; return; }
+    closeSheet();
+    saveLockCfg(null);
+    lockBgAt = 0;
+    if(lockActive) hideLockScreen(true);
+    lockApplyTopbar();
+    if(currentTab === 'atur'){ aturOpen = 'keamanan'; }
+    render();
+    toast('Kunci PIN dimatikan');
+  });
+}
+
+function openLockTimeoutSheet(){
+  const cfg = getLockCfg();
+  if(!cfg){ render(); return; }
+  openSheet('Kunci otomatis', 'Pilih berapa lama aplikasi boleh ditinggalkan sebelum terkunci lagi.', `
+    <div class="field">
+      <label class="field-label" for="lockTimeSel">Kunci setelah</label>
+      <select class="select" id="lockTimeSel">${LOCK_TIMEOUTS.map(t => `<option value="${t.v}" ${t.v === cfg.timeout ? 'selected' : ''}>${t.label}</option>`).join('')}</select>
+    </div>
+    <button type="button" class="btn block" id="lockTimeSave">Simpan</button>
+  `);
+  const save = $('#lockTimeSave');
+  if(save) save.addEventListener('click', () => {
+    const cur = getLockCfg();
+    if(!cur){ closeSheet(); return; }
+    const v = +(($('#lockTimeSel') || {}).value || 0);
+    saveLockCfg(Object.assign({}, cur, { timeout: v }));
+    closeSheet();
+    if(currentTab === 'atur'){ aturOpen = 'keamanan'; }
+    render();
+    toast('Kunci otomatis: ' + lockTimeoutLabel(v));
+  });
+}
 
 const HARI  = ['Min','Sen','Sel','Rab','Kam','Jum','Sab'];
 const HARI_P= ['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
@@ -153,6 +658,41 @@ function pctStr(v){ return clamp(v,0,1.5) * 100 + '%'; }
    Maskot, ikon, dan tata letak sama untuk keduanya. */
 const BAR_SEX_NETRAL = '#f2efe9';
 const BAR_SEX_FEMALE = '#fff4f9';
+const BAR_DARK_NETRAL = '#131622';
+const BAR_DARK_FEMALE = '#231522';
+
+/* Warna bilah status (meta theme-color) mengikuti jenis kelamin + tema. */
+function applyThemeColor(){
+  const female = document.documentElement.getAttribute('data-sex') === 'female';
+  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if(!meta) return;
+  meta.setAttribute('content', dark
+    ? (female ? BAR_DARK_FEMALE : BAR_DARK_NETRAL)
+    : (female ? BAR_SEX_FEMALE : BAR_SEX_NETRAL));
+}
+
+/* Terapkan tema tampilan dari pengaturan:
+     'light' — terang (default)
+     'dark'  — gelap
+     'auto'  — ikut mode gelap/terang sistem HP
+   Memakai atribut data-theme="dark" pada <html>; seluruh palet gelap
+   didefinisikan di style.css. Dipanggil dari render (via applySexTheme),
+   saat init, dan saat pengguna mengganti tema di Pengaturan. */
+function applyTheme(){
+  let t = 'light';
+  try { t = Store.getTheme() || 'light'; } catch(_){ t = 'light'; }
+  const dark = t === 'dark' ||
+    (t === 'auto' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+  const root = document.documentElement;
+  if(dark){
+    if(root.getAttribute('data-theme') !== 'dark') root.setAttribute('data-theme', 'dark');
+  } else if(root.hasAttribute('data-theme')){
+    root.removeAttribute('data-theme');
+  }
+  applyThemeColor();
+}
+
 function applySexTheme(sex){
   let s = sex;
   if(s === undefined){
@@ -166,8 +706,7 @@ function applySexTheme(sex){
   } else if(document.documentElement.hasAttribute('data-sex')){
     document.documentElement.removeAttribute('data-sex');
   }
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if(meta) meta.setAttribute('content', on ? BAR_SEX_FEMALE : BAR_SEX_NETRAL);
+  applyTheme();
 }
 
 /* Warna token untuk grafik SVG (atribut SVG tidak membaca var()). */
@@ -231,6 +770,14 @@ function P(){
   if(!p) return null;
   const lw = Store.latestWeight();
   return Object.assign({}, p, { weight: lw ? lw.weight : p.weight });
+}
+
+/* Foto profil: data URL kecil (JPEG 512x512) yang disimpan di profil lokal
+   sehingga ikut backup/ekspor dan sinkron akun. */
+function profilePhoto(prof){
+  const x = prof || (Store.hasProfile ? Store.getProfile() : null);
+  const v = x && typeof x.photo === 'string' ? x.photo : '';
+  return /^data:image\/(jpeg|png|webp);base64,/.test(v) ? v : '';
 }
 
 /* Fitur ibadah Islam aktif secara default. Profil lama yang belum punya
@@ -517,7 +1064,6 @@ function renderOb(){
       <span class="ob-badge">Langkah 5 dari ${OB_STEPS}</span>
       <h1 class="ob-title">Pilih rencana diet</h1>
       <p class="ob-desc">Ketuk kartu untuk memilih — tanda centang menunjukkan pilihanmu. Bisa diubah kapan saja di menu Atur.</p>
-      <div class="plan-info"><b>Apa itu IF?</b> ${esc(PLAN_IF_INFO)}</div>
       <div id="obPlans" class="plan-list">
         ${window.DIET_PLANS.map(p => planCardHTML(p, { selected:d.planId === p.id, mode:'ob', full:false })).join('')}
       </div>
@@ -1014,6 +1560,11 @@ function widgetCard(p, day, intake, bud, mt, wp){  const remain = Math.round(bud
     prayV = Prayer.fmt(nx.at);
     prayK = Prayer.LABEL[nx.key] + (nx.nextDay ? ' besok' : '');
   }
+  /* Saat haid, jadwal sholat libur — widget menampilkan status libur. */
+  if(isMuslim(p) && haidLiburToday()){
+    prayV = 'Libur';
+    prayK = 'Haid';
+  }
   /* Profil non-Muslim tidak memakai jadwal sholat; widget ke-4 berisi
      progres target berat (lihat tombol di bawah). */
 
@@ -1118,6 +1669,11 @@ function monetraHomeCard(){
         <div><span>Bulan ini</span><b>${rp(s.expense)}</b></div>
         <div><span>Anggaran</span><b class="${s.left != null && s.left < 0 ? 'over' : ''}" title="${esc(budgetFull)}">${budgetTxt}</b></div>
       </div>
+      ${s.billsDue > 0 ? `<div class="note ${s.billsOverdue > 0 ? 'warn' : 'info'}" style="margin:10px 0 0;font-size:11.5px">
+        ${s.billsOverdue > 0
+          ? `<b>${s.billsOverdue} tagihan lewat jatuh tempo</b>`
+          : `<b>${s.billsDue} tagihan jatuh tempo dekat</b>`} · total ${rp(s.billsDueAmount)}. Ketuk untuk membuka Monetra.
+      </div>` : ''}
       <div class="btn-row">
         <button class="btn soft sm" data-act="mn-add-expense">${Glyph('plus',15)} Catat pengeluaran</button>
         <button class="btn ghost sm" data-act="go-monetra">Buka Monetra</button>
@@ -1125,9 +1681,59 @@ function monetraHomeCard(){
     </div>`;
 }
 
+/* ---------- Menu bagian ringkas untuk tab selain Atur & Ibadah ----------
+   Tombol ikon di atas, satu panel tampil. Pilihan bagian diingat di
+   perangkat ini (localStorage; sessionStorage untuk mode jelajah) supaya
+   tidak ikut sinkron/backup akun. */
+const TABVIEW_KEY = 'syla.tabview';
+function tabViewStore(){
+  try { return Store.isGuest() ? sessionStorage : localStorage; } catch(_){ return localStorage; }
+}
+function tabViewGet(tab, ids, fallback){
+  try {
+    const raw = tabViewStore().getItem(TABVIEW_KEY);
+    const st = raw ? JSON.parse(raw) : null;
+    const v = st && typeof st === 'object' ? st[tab] : null;
+    if(ids.indexOf(v) >= 0) return v;
+  } catch(_){}
+  if(fallback && ids.indexOf(fallback) >= 0) return fallback;
+  return ids[0];
+}
+function tabViewSet(tab, id){
+  try {
+    const raw = tabViewStore().getItem(TABVIEW_KEY);
+    let st = raw ? JSON.parse(raw) : {};
+    if(!st || typeof st !== 'object') st = {};
+    st[tab] = id;
+    tabViewStore().setItem(TABVIEW_KEY, JSON.stringify(st));
+  } catch(_){}
+}
+function secMenu(tab, secs, fallback){
+  const items = (secs || []).filter(s => s && s.html);
+  if(!items.length) return '';
+  const ids = items.map(s => s.id);
+  const cur = tabViewGet(tab, ids, fallback);
+  const active = items.find(s => s.id === cur) || items[0];
+  return `
+    <nav class="ib-menu${items.length > 8 ? ' many' : ''}" role="tablist" aria-label="Menu bagian">
+      ${items.map(s => `
+        <button type="button" class="ib-menu-btn ${s.id === active.id ? 'active' : ''}" role="tab"
+          aria-selected="${s.id === active.id ? 'true' : 'false'}"
+          data-tab-sec="${s.id}" data-tab-owner="${esc(tab)}">
+          <span class="ib-menu-ic">${Ic(s.icon, 18)}</span>
+          <span class="ib-menu-tx">${esc(s.label)}</span>
+        </button>`).join('')}
+    </nav>
+    <div class="ib-panel" role="tabpanel">
+      ${active.html}
+    </div>`;
+}
+window.secMenu = secMenu;
+
 function viewHari(){
   const p = P();
-  if(!p) return '';  const key = Store.todayKey();
+  if(!p) return '';
+  const key = Store.todayKey();
   const day = Store.getDayOrCreate(key);
   const { ct, plan } = targetInfo(p);
   const bud = dayBudget(p, day, ct);
@@ -1196,6 +1802,107 @@ function viewHari(){
 
   const insights = buildInsights(p, day, intake, bud, mt, wp);
 
+  const secs = [
+    { id:'makan', label:'Makan', icon:'piring', html: `
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Makronutrien</div>
+          <div class="card-sub">${num(intake.protein)}/${num(mt.proteinG)} g protein</div>
+        </div>
+        <div class="macros">
+          ${macroRow('Protein', intake.protein, mt.proteinG, 'protein')}
+          ${macroRow('Karbo',   intake.carb,    mt.carbG,    'carbs')}
+          ${macroRow('Lemak',   intake.fat,     mt.fatG,     'fat')}
+          ${macroRow('Serat',   intake.fiber,   mt.fiberG,   'fiber')}
+        </div>
+        ${ct.surplus ? `<div class="note info" style="margin-top:12px">Targetmu berada <b>di atas</b> kebutuhan harian (surplus ${num(ct.target - ct.maintenance)} kkal) karena target beratmu ingin dinaikkan. Fokus pada latihan beban + protein cukup.</div>` : ''}
+        <div class="btn-row" style="margin-top:14px">
+          <button class="btn sm soft" data-act="go-makan">${Ic('piring',16)} Makanan</button>
+          <button class="btn sm ghost" data-act="add-weight">${Ic('timbangan',17)} Timbang</button>
+        </div>
+      </div>
+
+      <div class="card card-tight">
+        <div class="card-head" style="margin-bottom:8px">
+          <div class="card-title">Catatan makan hari ini</div>
+          <button class="btn sm ghost" data-act="go-makan" style="height:30px;padding:0 10px;font-size:12px">Semua</button>
+        </div>
+        ${day.meals.length ? `<div class="list">
+          ${day.meals.slice(-4).reverse().map(m => `
+            <div class="li">
+              <div class="avatar" style="width:36px;height:36px;background:${mealTint(m)}">${Ic(mealIcon(m),22)}</div>
+              <div class="li-main">
+                <div class="li-title">${esc(m.name)}</div>
+                <div class="li-sub">${num(m.grams)} g · ${esc(m.slot)} · ${esc(m.time||'')}</div>
+              </div>
+              <div class="li-kcal">${num(m.kcal)}</div>
+            </div>`).join('')}
+        </div>` : `<div class="empty" style="padding:14px">
+          <div class="empty-t">Belum ada catatan</div>
+          <div class="empty-s">Tambahkan makanan pertamamu lewat tombol di atas.</div>
+        </div>`}
+      </div>
+
+      ${ct.surplus ? `<div class="note info">Mode <b>menaikkan berat</b>: target kalorimu sengaja di atas kebutuhan. Pilih olahraga beban agar kenaikan lebih banyak otot daripada lemak.</div>` : ''}
+      ${ct.maintain ? `<div class="note info">Beratmu sudah di target. Fokus sekarang <b>menjaga</b>: kalori = kebutuhan harian, protein tetap tinggi, tetap bergerak.</div>` : ''}` },
+    { id:'puasa', label:'Puasa', icon:'puasa', html: fastCard },
+    { id:'air', label:'Air', icon:'gelas', html: `
+      <div class="card card-tight">
+        <div class="card-head" style="margin-bottom:8px">
+          <div class="card-title">${Ic('gelas',18,'ib')} Air minum</div>
+          <button class="btn sm ghost" data-act="water-ref" style="padding:4px 10px">Patokan</button>
+        </div>
+        <div class="water-big">
+          <b>${num(day.water || 0)}</b><span>/ ${num(wp.total)} ml</span>
+        </div>
+        <div class="card-sub" style="margin-top:2px">
+          ${Math.floor((day.water||0)/wp.glassMl)} dari ${wp.glasses} gelas · ${esc(waterModeLabel(wp.mode))}
+        </div>
+        <div class="bar fiber" style="margin-top:8px"><i style="width:${pctStr((day.water||0)/wp.total)};background:linear-gradient(90deg,#9aa8dc,#c6d0f0)"></i></div>
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn sm ghost" data-act="water-less">− 250</button>
+          <button class="btn sm" data-act="water-add" data-add="250">+ 250 ml</button>
+          <button class="btn sm ghost" data-act="water-reset">Reset</button>
+        </div>
+        ${wp.exAdd ? `<div class="field-hint" style="margin-top:8px">Termasuk +${num(wp.exAdd)} ml untuk olahraga hari ini.</div>` : ''}
+      </div>` },
+    { id:'agenda', label:'Agenda', icon:'jadwal', html: todayAgendaCard() },
+    { id:'analisis', label:'Analisis', icon:'grafik', html: `
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Analisis &amp; saran</div>
+          <span class="badge ${remaining >= 0 ? 'green' : 'red'}">${remaining >= 0 ? 'Sesuai jalur' : 'Melebihi'}</span>
+        </div>
+        <div class="insights">
+          ${insights.map(i => `<div class="insight">
+            <div class="insight-ic" style="background:${i.bg}">${Ic(i.icon,20)}</div>
+            <div class="insight-main">
+              <div class="insight-t">${i.title}</div>
+              <div class="insight-s">${i.text}</div>
+            </div>
+          </div>`).join('')}
+        </div>
+      </div>` },
+    { id:'tubuh', label:'Tubuh', icon:'timbangan', html: `
+      ${mascotCard(p)}
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-k">Berat</div>
+          <div class="stat-v">${num(p.weight,1)} <small>kg</small></div>
+          <div class="stat-d">Target ${num(p.targetWeight,1)} kg</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Perkiraan target</div>
+          <div class="stat-v" style="font-size:16px">${proj && !proj.reached ? fmtDateObj(proj.date) : 'Tercapai' + Ic('centang',17,'ib')}</div>
+          <div class="stat-d">${proj && !proj.reached ? `±${num(proj.weeksLeft,1)} minggu lagi` : 'Pertahankan pola'}</div>
+        </div>
+      </div>` },
+    { id:'uang', label:'Uang', icon:'belanja', html: monetraHomeCard() },
+    { id:'ibadah', label:'Ibadah', icon:'lonceng', html: prayerRemindCard() },
+    { id:'cuaca', label:'Cuaca', icon:'cerah', html: weatherCard() },
+    { id:'siklus', label:'Siklus', icon:'darah', html: cycleSummaryCard() },
+  ];
+
   return `
     <div class="hero">
       <div class="hero-top">
@@ -1227,110 +1934,7 @@ function viewHari(){
 
     ${widgetCard(p, day, intake, bud, mt, wp)}
 
-    ${monetraHomeCard()}
-
-    ${prayerRemindCard()}
-
-    ${weatherCard()}
-
-    ${cycleSummaryCard()}
-
-    ${mascotCard(p)}
-
-    <div class="stats">
-      <div class="stat">
-        <div class="stat-k">Berat</div>
-        <div class="stat-v">${num(p.weight,1)} <small>kg</small></div>
-        <div class="stat-d">Target ${num(p.targetWeight,1)} kg</div>
-      </div>
-      <div class="stat">
-        <div class="stat-k">Perkiraan target</div>
-        <div class="stat-v" style="font-size:16px">${proj && !proj.reached ? fmtDateObj(proj.date) : 'Tercapai' + Ic('centang',17,'ib')}</div>
-        <div class="stat-d">${proj && !proj.reached ? `±${num(proj.weeksLeft,1)} minggu lagi` : 'Pertahankan pola'}</div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">Makronutrien</div>
-        <div class="card-sub">${num(intake.protein)}/${num(mt.proteinG)} g protein</div>
-      </div>
-      <div class="macros">
-        ${macroRow('Protein', intake.protein, mt.proteinG, 'protein')}
-        ${macroRow('Karbo',   intake.carb,    mt.carbG,    'carbs')}
-        ${macroRow('Lemak',   intake.fat,     mt.fatG,     'fat')}
-        ${macroRow('Serat',   intake.fiber,   mt.fiberG,   'fiber')}
-      </div>
-      ${ct.surplus ? `<div class="note info" style="margin-top:12px">Targetmu berada <b>di atas</b> kebutuhan harian (surplus ${num(ct.target - ct.maintenance)} kkal) karena target beratmu ingin dinaikkan. Fokus pada latihan beban + protein cukup.</div>` : ''}
-      <div class="btn-row" style="margin-top:14px">
-        <button class="btn sm soft" data-act="go-makan">${Ic('piring',16)} Makanan</button>
-        <button class="btn sm ghost" data-act="add-weight">${Ic('timbangan',17)} Timbang</button>
-      </div>
-    </div>
-
-    <div class="card card-tight">
-      <div class="card-head" style="margin-bottom:8px">
-        <div class="card-title">Catatan makan hari ini</div>
-        <button class="btn sm ghost" data-act="go-makan" style="height:30px;padding:0 10px;font-size:12px">Semua</button>
-      </div>
-      ${day.meals.length ? `<div class="list">
-        ${day.meals.slice(-4).reverse().map(m => `
-          <div class="li">
-            <div class="avatar" style="width:36px;height:36px;background:${mealTint(m)}">${Ic(mealIcon(m),22)}</div>
-            <div class="li-main">
-              <div class="li-title">${esc(m.name)}</div>
-              <div class="li-sub">${num(m.grams)} g · ${esc(m.slot)} · ${esc(m.time||'')}</div>
-            </div>
-            <div class="li-kcal">${num(m.kcal)}</div>
-          </div>`).join('')}
-      </div>` : `<div class="empty" style="padding:14px">
-        <div class="empty-t">Belum ada catatan</div>
-        <div class="empty-s">Tambahkan makanan pertamamu lewat tombol di atas.</div>
-      </div>`}
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">Analisis &amp; saran</div>
-        <span class="badge ${remaining >= 0 ? 'green' : 'red'}">${remaining >= 0 ? 'Sesuai jalur' : 'Melebihi'}</span>
-      </div>
-      <div class="insights">
-        ${insights.map(i => `<div class="insight">
-          <div class="insight-ic" style="background:${i.bg}">${Ic(i.icon,20)}</div>
-          <div class="insight-main">
-            <div class="insight-t">${i.title}</div>
-            <div class="insight-s">${i.text}</div>
-          </div>
-        </div>`).join('')}
-      </div>
-    </div>
-
-    ${fastCard}
-
-    ${todayAgendaCard()}
-
-    ${ct.surplus ? `<div class="note info">Mode <b>menaikkan berat</b>: target kalorimu sengaja di atas kebutuhan. Pilih olahraga beban agar kenaikan lebih banyak otot daripada lemak.</div>` : ''}
-    ${ct.maintain ? `<div class="note info">Beratmu sudah di target. Fokus sekarang <b>menjaga</b>: kalori = kebutuhan harian, protein tetap tinggi, tetap bergerak.</div>` : ''}
-
-    <div class="card card-tight">
-      <div class="card-head" style="margin-bottom:8px">
-        <div class="card-title">${Ic('gelas',18,'ib')} Air minum</div>
-        <button class="btn sm ghost" data-act="water-ref" style="padding:4px 10px">Patokan</button>
-      </div>
-      <div class="water-big">
-        <b>${num(day.water || 0)}</b><span>/ ${num(wp.total)} ml</span>
-      </div>
-      <div class="card-sub" style="margin-top:2px">
-        ${Math.floor((day.water||0)/wp.glassMl)} dari ${wp.glasses} gelas · ${esc(waterModeLabel(wp.mode))}
-      </div>
-      <div class="bar fiber" style="margin-top:8px"><i style="width:${pctStr((day.water||0)/wp.total)};background:linear-gradient(90deg,#9aa8dc,#c6d0f0)"></i></div>
-      <div class="btn-row" style="margin-top:10px">
-        <button class="btn sm ghost" data-act="water-less">− 250</button>
-        <button class="btn sm" data-act="water-add" data-add="250">+ 250 ml</button>
-        <button class="btn sm ghost" data-act="water-reset">Reset</button>
-      </div>
-      ${wp.exAdd ? `<div class="field-hint" style="margin-top:8px">Termasuk +${num(wp.exAdd)} ml untuk olahraga hari ini.</div>` : ''}
-    </div>
+    ${secMenu('hari', secs, 'makan')}
   `;
 }
 
@@ -1339,18 +1943,9 @@ function viewHari(){
    `scope` membatasi topik: 'diet' mematikan aturan sholat/amalan supaya
    maskot di menu Diet tidak membahas ibadah. */
 function mascotCard(p, scope){
-  const ms = Store.getSettings().mascot || {};
-  let r;
-  if(ms.mode === 'manual' && ms.key){
-    const m = Mascot.manual(ms.key);
-    r = Object.assign({}, m, {
-      kicker: 'Ekspresi pilihanmu',
-      title: 'Hari ini kamu pilih ' + m.label,
-      text: 'Ekspresi ini kamu kunci sendiri di Pengaturan. Pilih "Otomatis" kapan saja supaya maskot kembali mengikuti suasana & datamu.',
-    });
-  } else {
-    r = Mascot.resolve(mascotCtx(p, scope));
-  }
+  /* Pilihan ekspresi manual disembunyikan dari Pengaturan; maskot selalu
+     mengikuti suasana & data secara otomatis. */
+  const r = Mascot.resolve(mascotCtx(p, scope));
   /* Perempuan memakai gambar maskot kawaii; laki-laki/netral memakai emoticon hybrid SVG. */
   const media = (window.Mascot && Mascot.media) ? Mascot.media(r.key, (p && p.sex) || '') : '';
   return `
@@ -1689,6 +2284,19 @@ function viewMakan(){
     </div>` : '';
 
   const kcalOver = Math.round(intake.kcal - bud.budget);
+  const secs = [
+    { id:'makanan', label:'Makanan', icon:'piring', html: `
+      ${menuQuickCard()}
+      ${day.meals.length ? mealList : `<div class="card"><div class="empty">
+        <div class="empty-emoji">${Ic('piring',40)}</div>
+        <div class="empty-t">Belum ada makanan di hari ini</div>
+        <div class="empty-s">Tekan tombol <b>Tambah</b>, pilih bahan, lalu sesuaikan gramnya. Kalori dihitung otomatis.</div>
+      </div></div>`}` },
+    { id:'olahraga', label:'Olahraga', icon:'olahraga', html: `
+      ${acts}
+      <button class="btn block ghost" data-act="add-act" style="margin-top:4px">${Ic('olahraga',17)} Catat olahraga</button>` },
+  ];
+
   return `
     <div class="chips" style="margin-bottom:14px">${chips}</div>
 
@@ -1712,17 +2320,7 @@ function viewMakan(){
       </div>
     </div>
 
-    ${menuQuickCard()}
-
-    ${day.meals.length ? mealList : `<div class="card"><div class="empty">
-      <div class="empty-emoji">${Ic('piring',40)}</div>
-      <div class="empty-t">Belum ada makanan di hari ini</div>
-      <div class="empty-s">Tekan tombol <b>Tambah</b>, pilih bahan, lalu sesuaikan gramnya. Kalori dihitung otomatis.</div>
-    </div></div>`}
-
-    ${acts}
-
-    <button class="btn block ghost" data-act="add-act" style="margin-top:4px">${Ic('olahraga',17)} Catat olahraga</button>
+    ${secMenu('makan', secs, 'makanan')}
   `;
 }
 
@@ -2635,145 +3233,149 @@ function viewDiet(){
   const times = day.meals.map(m => m.time).filter(Boolean);
   const detected = Engine.detectPattern(times, fast);
 
+  const secs = [
+    { id:'ringkasan', label:'Ringkas', icon:'profil', html: `
+      ${mascotCard(p, 'diet')}
+
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-k">Berat sekarang</div>
+          <div class="stat-v">${num(p.weight,1)} <small>kg</small></div>
+          <div class="stat-d">${delta === 0 ? 'stabil' : (delta < 0 ? Glyph('down',12) : Glyph('up',12)) + ' ' + num(Math.abs(delta),1) + ' kg'} dari awal</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">BMI</div>
+          <div class="stat-v">${num(bmiV,1)}</div>
+          <div class="stat-d"><span class="badge ${bmiC.tone}">${bmiC.label}</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Sisa ke target</div>
+          <div class="stat-v">${num(Math.max(0, p.weight - p.targetWeight),1)} <small>kg</small></div>
+          <div class="stat-d">Target ${num(p.targetWeight,1)} kg</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Defisit 7 hari</div>
+          <div class="stat-v">${rep7 ? num(rep7.avgDeficit) : '—'} <small>kkal</small></div>
+          <div class="stat-d">${rep7 ? 'rata-rata harian' : 'belum cukup data'}</div>
+        </div>
+      </div>
+
+      <div class="card sum-card">
+        <div class="sum-k">Total kalori dihemat</div>
+        <div class="sum-v">${num(cumAll.totalDeficit)} <span>kkal</span></div>
+        <div class="sum-sub">
+          dari ${cumAll.recorded} hari tercatat · setara ±${num(Math.abs(cumAll.fatKg),2)} kg lemak
+        </div>
+        <div class="sum-row">
+          <span>Rata-rata <b>${num(cumAll.avgDeficit)}</b> kkal/hari</span>
+          <span>30 hari: <b>${num(cum30.totalDeficit)}</b> kkal</span>
+        </div>
+        <div class="note info" style="margin-top:14px;font-size:12px">
+          ${cumAll.totalDeficit >= 0
+            ? 'Angka ini kumulatif selisih kalori masuk vs kebutuhan. Bukan berat turun — air & otot juga memengaruhi timbangan.'
+            : 'Kamu sedang surplus kalori (di atas kebutuhan), sesuai mode menaikkan berat.'}
+        </div>
+      </div>` },
+    { id:'puasa', label:'Puasa', icon:'puasa', html: `
+      ${fastTimerCard(p, fast, st, active)}
+
+      ${fastWindowCard(fast, now, plan, day)}
+
+      ${fastStatsCard(st)}
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:6px">Deteksi pola hari ini</div>
+        <div class="card-sub" style="margin-bottom:10px">Dihitung dari jam makan yang kamu catat.</div>
+        ${detected ? `
+          <div class="kv"><span class="kv-k">Makan pertama</span><span class="kv-v">${detected.first}</span></div>
+          <div class="kv"><span class="kv-k">Makan terakhir</span><span class="kv-v">${detected.last}</span></div>
+          <div class="kv"><span class="kv-k">Jendela makan</span><span class="kv-v">${num(detected.eatingH,1)} jam</span></div>
+          <div class="kv"><span class="kv-k">Durasi puasa</span><span class="kv-v">${num(detected.fastH,1)} jam</span></div>
+          <div class="kv"><span class="kv-k">Kesimpulan</span><span class="kv-v" style="color:var(--brand)">${esc(detected.label)}</span></div>
+          ${detNote(detected, fast)}
+        ` : `<div class="empty" style="padding:14px"><div class="empty-s">Catat minimal 2 makanan dengan jam berbeda untuk mendeteksi pola puasa.</div></div>`}
+      </div>` },
+    { id:'berat', label:'Berat', icon:'timbangan', html: `
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Tren berat badan</div>
+          <button class="btn sm soft" data-act="add-weight">${Ic('timbangan',17)} Timbang</button>
+        </div>
+        <div class="chart-wrap" id="chart">${weightChart(recent, p)}</div>
+        <div class="chart-legend">
+          <span><i style="background:var(--brand)"></i>Berat</span>
+          <span><i style="background:var(--ink-3);opacity:.5"></i>Target ${num(p.targetWeight,1)} kg</span>
+        </div>
+        ${recent.length < 2 ? `<div class="note info" style="margin-top:10px">Catat berat minimal 2 hari berbeda untuk melihat tren dan proyeksi yang lebih akurat.</div>` : ''}
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Proyeksi target</div>
+          <span class="badge blue">Berdasarkan rencana</span>
+        </div>
+        ${proj && !proj.reached ? `
+          <div class="kv"><span class="kv-k">Perkiraan tanggal tercapai</span><span class="kv-v">${fmtDateObj(proj.date)}</span></div>
+          <div class="kv"><span class="kv-k">Sisa waktu</span><span class="kv-v">${num(proj.weeksLeft,1)} minggu</span></div>
+          <div class="kv"><span class="kv-k">Laju ${proj.direction < 0 ? 'turun' : 'naik'}</span><span class="kv-v">${num(proj.ratePerWeek,2)} kg/minggu</span></div>
+          <div class="kv"><span class="kv-k">Sisa berat</span><span class="kv-v">${num(proj.remaining,1)} kg</span></div>
+        ` : `<div class="note">Target <b>${num(p.targetWeight,1)} kg</b> sudah tercapai. Fokus berikutnya menjaga berat & massa otot.</div>`}
+        <div class="note info" style="margin-top:10px">Proyeksi bergerak sesuai defisit & berat terbaru. Angka ini estimasi, bukan jaminan.</div>
+      </div>
+
+      <div class="section-label">Riwayat berat</div>
+      <div class="card card-tight">
+        ${weights.length ? `<div class="list">
+          ${weights.slice().reverse().slice(0,16).map((w, i, arr) => {
+            const prev = arr[i+1];
+            const diff = prev ? w.weight - prev.weight : 0;
+            return `<div class="li">
+              <div class="avatar" style="width:34px;height:34px;background:${diff < 0 ? 'var(--brand-soft)' : diff > 0 ? 'var(--amber-soft)' : 'var(--bg-2)'}">${Ic(diff < 0 ? 'turun' : diff > 0 ? 'naik' : 'timbangan',20)}</div>
+              <div class="li-main"><div class="li-title">${num(w.weight,1)} kg</div><div class="li-sub">${fmtShort(w.key)}</div></div>
+              ${prev ? `<div class="li-kcal" style="font-size:12.5px;color:${diff <= 0 ? 'var(--brand)' : 'var(--amber)'}">${diff > 0 ? '+' : ''}${num(diff,1)}</div>` : ''}
+            </div>`;
+          }).join('')}
+        </div>` : `<div class="empty" style="padding:14px"><div class="empty-s">Belum ada riwayat berat.</div></div>`}
+      </div>` },
+    { id:'laporan', label:'Laporan', icon:'grafik', html: `
+      <div class="card">
+        <div class="card-title" style="margin-bottom:10px">Laporan 7 hari terakhir</div>
+        ${rep7 ? `
+          <div class="kv"><span class="kv-k">Hari tercatat</span><span class="kv-v">${rep7.days} / 7</span></div>
+          <div class="kv"><span class="kv-k">Rata-rata kalori</span><span class="kv-v">${num(rep7.avgKcal)} kkal</span></div>
+          <div class="kv"><span class="kv-k">Rata-rata defisit</span><span class="kv-v" style="color:var(--brand)">${num(rep7.avgDeficit)} kkal</span></div>
+          <div class="kv"><span class="kv-k">Estimasi perubahan</span><span class="kv-v">${rep7.expectedChangeKg < 0 ? Glyph('down',12) : rep7.expectedChangeKg > 0 ? Glyph('up',12) : '='} ${num(Math.abs(rep7.expectedChangeKg),2)} kg</span></div>
+          <div class="kv"><span class="kv-k">Protein tercukupi</span><span class="kv-v">${rep7.proteinHit}/${rep7.days} hari</span></div>
+        ` : `<div class="empty" style="padding:14px"><div class="empty-s">Belum ada data mingguan. Mulai catat makanan 3–7 hari.</div></div>`}
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:10px">Laporan 30 hari terakhir</div>
+        ${rep30 ? `
+          <div class="kv"><span class="kv-k">Hari tercatat</span><span class="kv-v">${rep30.days} / 30</span></div>
+          <div class="kv"><span class="kv-k">Rata-rata kalori</span><span class="kv-v">${num(rep30.avgKcal)} kkal</span></div>
+          <div class="kv"><span class="kv-k">Rata-rata defisit</span><span class="kv-v" style="color:var(--brand)">${num(rep30.avgDeficit)} kkal</span></div>
+          <div class="kv"><span class="kv-k">Estimasi perubahan</span><span class="kv-v">${rep30.expectedChangeKg <= 0 ? Glyph('down',12) : Glyph('up',12)} ${num(Math.abs(rep30.expectedChangeKg),2)} kg</span></div>
+          <div class="kv"><span class="kv-k">Kebiasaan protein</span><span class="kv-v">${rep30.proteinRate}% hari</span></div>
+          <div class="kv"><span class="kv-k">Konsistensi mencatat</span><span class="kv-v">${rep30.consistency}%</span></div>
+        ` : `<div class="empty" style="padding:14px"><div class="empty-s">Laporan 30 hari akan muncul setelah data terkumpul.</div></div>`}
+      </div>` },
+    { id:'kebiasaan', label:'Kebiasaan', icon:'checklist', html: habitHeatmapCard() },
+    { id:'rencana', label:'Rencana', icon:'rencana', html: `
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Rencana aktif</div>
+          <button class="btn sm ghost" data-act="go-atur">${Ic('ubah',15)} Ubah</button>
+        </div>
+        <div style="font-size:16px;font-weight:700;letter-spacing:-.3px">${esc(plan.name)}</div>
+        <div style="font-size:12.5px;color:var(--ink-3);margin:2px 0 8px">${esc(plan.tag)}</div>
+        <p style="font-size:12.5px;color:var(--ink-2);line-height:1.5">${esc(plan.desc)}</p>
+        <div class="note" style="margin-top:10px"><b style="color:var(--brand)">Plus</b> ${plan.pro.map(esc).join(' · ')}<br><b style="color:var(--amber)">Catatan</b> ${plan.con.map(esc).join(' · ')}</div>
+      </div>` },
+  ];
+
   return `
-    ${mascotCard(p, 'diet')}
-
-    ${habitHeatmapCard()}
-
-    <div class="stats">
-      <div class="stat">
-        <div class="stat-k">Berat sekarang</div>
-        <div class="stat-v">${num(p.weight,1)} <small>kg</small></div>
-        <div class="stat-d">${delta === 0 ? 'stabil' : (delta < 0 ? Glyph('down',12) : Glyph('up',12)) + ' ' + num(Math.abs(delta),1) + ' kg'} dari awal</div>
-      </div>
-      <div class="stat">
-        <div class="stat-k">BMI</div>
-        <div class="stat-v">${num(bmiV,1)}</div>
-        <div class="stat-d"><span class="badge ${bmiC.tone}">${bmiC.label}</span></div>
-      </div>
-      <div class="stat">
-        <div class="stat-k">Sisa ke target</div>
-        <div class="stat-v">${num(Math.max(0, p.weight - p.targetWeight),1)} <small>kg</small></div>
-        <div class="stat-d">Target ${num(p.targetWeight,1)} kg</div>
-      </div>
-      <div class="stat">
-        <div class="stat-k">Defisit 7 hari</div>
-        <div class="stat-v">${rep7 ? num(rep7.avgDeficit) : '—'} <small>kkal</small></div>
-        <div class="stat-d">${rep7 ? 'rata-rata harian' : 'belum cukup data'}</div>
-      </div>
-    </div>
-
-    <div class="card sum-card">
-      <div class="sum-k">Total kalori dihemat</div>
-      <div class="sum-v">${num(cumAll.totalDeficit)} <span>kkal</span></div>
-      <div class="sum-sub">
-        dari ${cumAll.recorded} hari tercatat · setara ±${num(Math.abs(cumAll.fatKg),2)} kg lemak
-      </div>
-      <div class="sum-row">
-        <span>Rata-rata <b>${num(cumAll.avgDeficit)}</b> kkal/hari</span>
-        <span>30 hari: <b>${num(cum30.totalDeficit)}</b> kkal</span>
-      </div>
-      <div class="note info" style="margin-top:14px;font-size:12px">
-        ${cumAll.totalDeficit >= 0
-          ? 'Angka ini kumulatif selisih kalori masuk vs kebutuhan. Bukan berat turun — air & otot juga memengaruhi timbangan.'
-          : 'Kamu sedang surplus kalori (di atas kebutuhan), sesuai mode menaikkan berat.'}
-      </div>
-    </div>
-
-    ${fastTimerCard(p, fast, st, active)}
-
-    ${fastWindowCard(fast, now, plan, day)}
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">Tren berat badan</div>
-        <button class="btn sm soft" data-act="add-weight">${Ic('timbangan',17)} Timbang</button>
-      </div>      <div class="chart-wrap" id="chart">${weightChart(recent, p)}</div>
-      <div class="chart-legend">
-        <span><i style="background:var(--brand)"></i>Berat</span>
-        <span><i style="background:var(--ink-3);opacity:.5"></i>Target ${num(p.targetWeight,1)} kg</span>
-      </div>
-      ${recent.length < 2 ? `<div class="note info" style="margin-top:10px">Catat berat minimal 2 hari berbeda untuk melihat tren dan proyeksi yang lebih akurat.</div>` : ''}
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">Proyeksi target</div>
-        <span class="badge blue">Berdasarkan rencana</span>
-      </div>
-      ${proj && !proj.reached ? `
-        <div class="kv"><span class="kv-k">Perkiraan tanggal tercapai</span><span class="kv-v">${fmtDateObj(proj.date)}</span></div>
-        <div class="kv"><span class="kv-k">Sisa waktu</span><span class="kv-v">${num(proj.weeksLeft,1)} minggu</span></div>
-        <div class="kv"><span class="kv-k">Laju ${proj.direction < 0 ? 'turun' : 'naik'}</span><span class="kv-v">${num(proj.ratePerWeek,2)} kg/minggu</span></div>
-        <div class="kv"><span class="kv-k">Sisa berat</span><span class="kv-v">${num(proj.remaining,1)} kg</span></div>
-      ` : `<div class="note">Target <b>${num(p.targetWeight,1)} kg</b> sudah tercapai. Fokus berikutnya menjaga berat & massa otot.</div>`}
-      <div class="note info" style="margin-top:10px">Proyeksi bergerak sesuai defisit & berat terbaru. Angka ini estimasi, bukan jaminan.</div>
-    </div>
-
-    <div class="card">
-      <div class="card-title" style="margin-bottom:10px">Laporan 7 hari terakhir</div>
-      ${rep7 ? `
-        <div class="kv"><span class="kv-k">Hari tercatat</span><span class="kv-v">${rep7.days} / 7</span></div>
-        <div class="kv"><span class="kv-k">Rata-rata kalori</span><span class="kv-v">${num(rep7.avgKcal)} kkal</span></div>
-        <div class="kv"><span class="kv-k">Rata-rata defisit</span><span class="kv-v" style="color:var(--brand)">${num(rep7.avgDeficit)} kkal</span></div>
-        <div class="kv"><span class="kv-k">Estimasi perubahan</span><span class="kv-v">${rep7.expectedChangeKg < 0 ? Glyph('down',12) : rep7.expectedChangeKg > 0 ? Glyph('up',12) : '='} ${num(Math.abs(rep7.expectedChangeKg),2)} kg</span></div>
-        <div class="kv"><span class="kv-k">Protein tercukupi</span><span class="kv-v">${rep7.proteinHit}/${rep7.days} hari</span></div>
-      ` : `<div class="empty" style="padding:14px"><div class="empty-s">Belum ada data mingguan. Mulai catat makanan 3–7 hari.</div></div>`}
-    </div>
-
-    <div class="card">
-      <div class="card-title" style="margin-bottom:10px">Laporan 30 hari terakhir</div>
-      ${rep30 ? `
-        <div class="kv"><span class="kv-k">Hari tercatat</span><span class="kv-v">${rep30.days} / 30</span></div>
-        <div class="kv"><span class="kv-k">Rata-rata kalori</span><span class="kv-v">${num(rep30.avgKcal)} kkal</span></div>
-        <div class="kv"><span class="kv-k">Rata-rata defisit</span><span class="kv-v" style="color:var(--brand)">${num(rep30.avgDeficit)} kkal</span></div>
-        <div class="kv"><span class="kv-k">Estimasi perubahan</span><span class="kv-v">${rep30.expectedChangeKg <= 0 ? Glyph('down',12) : Glyph('up',12)} ${num(Math.abs(rep30.expectedChangeKg),2)} kg</span></div>
-        <div class="kv"><span class="kv-k">Kebiasaan protein</span><span class="kv-v">${rep30.proteinRate}% hari</span></div>
-        <div class="kv"><span class="kv-k">Konsistensi mencatat</span><span class="kv-v">${rep30.consistency}%</span></div>
-      ` : `<div class="empty" style="padding:14px"><div class="empty-s">Laporan 30 hari akan muncul setelah data terkumpul.</div></div>`}
-    </div>
-
-    ${fastStatsCard(st)}
-
-    <div class="card">
-      <div class="card-title" style="margin-bottom:6px">Deteksi pola hari ini</div>
-      <div class="card-sub" style="margin-bottom:10px">Dihitung dari jam makan yang kamu catat.</div>
-      ${detected ? `
-        <div class="kv"><span class="kv-k">Makan pertama</span><span class="kv-v">${detected.first}</span></div>
-        <div class="kv"><span class="kv-k">Makan terakhir</span><span class="kv-v">${detected.last}</span></div>
-        <div class="kv"><span class="kv-k">Jendela makan</span><span class="kv-v">${num(detected.eatingH,1)} jam</span></div>
-        <div class="kv"><span class="kv-k">Durasi puasa</span><span class="kv-v">${num(detected.fastH,1)} jam</span></div>
-        <div class="kv"><span class="kv-k">Kesimpulan</span><span class="kv-v" style="color:var(--brand)">${esc(detected.label)}</span></div>
-        ${detNote(detected, fast)}
-      ` : `<div class="empty" style="padding:14px"><div class="empty-s">Catat minimal 2 makanan dengan jam berbeda untuk mendeteksi pola puasa.</div></div>`}
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">Rencana aktif</div>
-        <button class="btn sm ghost" data-act="go-atur">${Ic('ubah',15)} Ubah</button>
-      </div>
-      <div style="font-size:16px;font-weight:700;letter-spacing:-.3px">${esc(plan.name)}</div>
-      <div style="font-size:12.5px;color:var(--ink-3);margin:2px 0 8px">${esc(plan.tag)}</div>
-      <p style="font-size:12.5px;color:var(--ink-2);line-height:1.5">${esc(plan.desc)}</p>
-      <div class="note" style="margin-top:10px"><b style="color:var(--brand)">Plus</b> ${plan.pro.map(esc).join(' · ')}<br><b style="color:var(--amber)">Catatan</b> ${plan.con.map(esc).join(' · ')}</div>
-    </div>
-
-    <div class="section-label">Riwayat berat</div>
-    <div class="card card-tight">
-      ${weights.length ? `<div class="list">
-        ${weights.slice().reverse().slice(0,16).map((w, i, arr) => {
-          const prev = arr[i+1];
-          const diff = prev ? w.weight - prev.weight : 0;
-          return `<div class="li">
-            <div class="avatar" style="width:34px;height:34px;background:${diff < 0 ? 'var(--brand-soft)' : diff > 0 ? 'var(--amber-soft)' : 'var(--bg-2)'}">${Ic(diff < 0 ? 'turun' : diff > 0 ? 'naik' : 'timbangan',20)}</div>
-            <div class="li-main"><div class="li-title">${num(w.weight,1)} kg</div><div class="li-sub">${fmtShort(w.key)}</div></div>
-            ${prev ? `<div class="li-kcal" style="font-size:12.5px;color:${diff <= 0 ? 'var(--brand)' : 'var(--amber)'}">${diff > 0 ? '+' : ''}${num(diff,1)}</div>` : ''}
-          </div>`;
-        }).join('')}
-      </div>` : `<div class="empty" style="padding:14px"><div class="empty-s">Belum ada riwayat berat.</div></div>`}
-    </div>
-
+    ${secMenu('diet', secs, 'ringkasan')}
     <div style="height:6px"></div>
   `;
 }
@@ -3433,11 +4035,13 @@ function accountBody(){
   const guest = Store.isGuest();
   const user = (window.Cloud && Cloud.user && Cloud.user()) || null;
   const loggedIn = !!(window.Cloud && Cloud.loggedIn());
+  const ph = profilePhoto();
+  const avaImg = ph ? `<img src="${esc(ph)}" alt="Foto profil">` : '';
 
   if(guest){
     return `
       <div class="acc-row">
-        <div class="acc-ava">?</div>
+        <div class="acc-ava">${avaImg || '?'}</div>
         <div class="acc-main">
           <div class="acc-name">Mode jelajah</div>
           <div class="acc-sub">Tanpa akun · data hilang saat tab ditutup</div>
@@ -3459,7 +4063,7 @@ function accountBody(){
 
     return `
       <div class="acc-row">
-        <div class="acc-ava">${esc(initial)}</div>
+        <div class="acc-ava">${avaImg || esc(initial)}</div>
         <div class="acc-main">
           <div class="acc-name">${esc(user.name || 'Pengguna')}</div>
           <div class="acc-sub">${esc(user.email || '')}</div>
@@ -3479,7 +4083,7 @@ function accountBody(){
 
   return `
     <div class="acc-row">
-      <div class="acc-ava">${esc(accountSummary().initial)}</div>
+      <div class="acc-ava">${avaImg || esc(accountSummary().initial)}</div>
       <div class="acc-main">
         <div class="acc-name">Data di perangkat ini saja</div>
         <div class="acc-sub">Belum masuk akun · tidak tersinkron</div>
@@ -3505,8 +4109,6 @@ let aturOpen = null;
    pengguna menekan "Simpan perubahan", supaya salah ketuk tidak langsung mengubah
    target kalori & jadwal makan. */
 let planDraft = null;
-
-const PLAN_IF_INFO = 'Intermittent Fasting (puasa intermiten) adalah pola makan yang mengatur jam makan, bukan melarang jenis makanan tertentu. Ada jendela makan (boleh makan seperti biasa) dan jendela puasa (hanya air, teh tawar, atau kopi tanpa gula). Di dalam jendela makan, jumlah dan kualitas kalori tetap perlu dijaga.';
 
 function planFactsHTML(p){
   const facts = [];
@@ -3598,15 +4200,19 @@ function viewAtur(){
   const hotOn = !!Store.getSettings().waterHot;
   const acc = accountSummary();
   const muslimOn = isMuslim(prof);
+  const profPh = profilePhoto(prof);
 
   const curPlan = window.DIET_PLANS.find(x => x.id === prof.planId) || window.DIET_PLANS[0];
   const pickId = planDraft || curPlan.id;
   const pickPlan = window.DIET_PLANS.find(x => x.id === pickId) || curPlan;
   const planDirty = pickId !== curPlan.id;
+  const appVer = appVersion();
+  const alreadyInstalled = appInstalled();
+  const lockCfg = getLockCfg();
+  const lockOn = !!lockCfg;
 
   const bodyRencana = `
     <div class="note info" style="margin-bottom:10px"><b>Ketuk kartu untuk memilih.</b> Rencana baru berlaku setelah kamu menekan <b>Simpan perubahan</b>, jadi salah ketuk tidak langsung mengubah target kalori &amp; jadwal makan.</div>
-    <div class="plan-info"><b>Apa itu IF?</b> ${esc(PLAN_IF_INFO)}</div>
     <div class="plan-list">
       ${window.DIET_PLANS.map(x => planCardHTML(x, {
         selected: pickId === x.id,
@@ -3702,23 +4308,59 @@ function viewAtur(){
     <button class="btn block ghost sm" data-act="export" style="margin-bottom:8px">${Ic('unduh',19)} Ekspor data (JSON)</button>
     <button class="btn block ghost sm" data-act="import" style="margin-bottom:8px">${Ic('unggah',19)} Impor dari file</button>
     <button class="btn block ghost sm" data-act="export-ics" style="margin-bottom:8px">${Ic('jadwal',19)} Ekspor agenda ke Kalender (.ics)</button>
+    <button class="btn block ghost sm" data-act="report-open" style="margin-bottom:8px">${Ic('rencana',19)} Laporan bulanan — cetak / PDF</button>
     <button class="btn block danger sm" data-act="reset">${Ic('hapus',19)} Hapus semua data</button>
     <input type="file" id="importFile" accept="application/json,.json" hidden>`;
 
   const bodyTentang = `
-    <div class="kv"><span class="kv-k">Versi</span><span class="kv-v">3.1 - Diet + Jadwal + Puasa + Monetra</span></div>
+    <div class="kv"><span class="kv-k">Versi aplikasi</span><span class="kv-v">${appVer ? 'v' + esc(appVer) : '—'}</span></div>
     <div class="kv"><span class="kv-k">Mode offline</span><span class="kv-v">Ya</span></div>
     <div class="kv"><span class="kv-k">Database makanan</span><span class="kv-v">${window.FOODS.length} item</span></div>
     <div class="kv"><span class="kv-k">Rencana diet</span><span class="kv-v">${window.DIET_PLANS.length} varian</span></div>
     <div class="kv"><span class="kv-k">Rutinitas aktif</span><span class="kv-v">${Store.getRoutines().filter(r => r.active).length} rutin</span></div>
+    ${alreadyInstalled
+      ? '<div class="note info" style="margin-top:12px">SYLA sudah terpasang di layar utama perangkat ini.</div>'
+      : `<button class="btn block soft sm" style="margin-top:12px" data-act="app-install">${Ic('unduh',18)} Pasang aplikasi ke layar utama</button>`}
+    <button class="btn block ghost sm" style="margin-top:8px" data-act="app-update">${Ic('ulang',18)} Cek pembaruan</button>
+    <div class="field-hint" style="margin-top:8px">Aplikasi juga memperbarui diri otomatis saat internet aktif. Tombol di atas untuk memeriksa sekarang.</div>
     <div class="note warn" style="margin-top:12px">
       Alat bantu, bukan pengganti nasihat medis. Hentikan diet &amp; konsultasi bila pusing berat, rambut rontok, atau haid berhenti.
     </div>`;
 
+  const bodyKeamanan = lockOn ? `
+    <div class="kv"><span class="kv-k">Kunci PIN</span><span class="kv-v" style="color:var(--teal)">Aktif</span></div>
+    <div class="kv"><span class="kv-k">Kunci otomatis</span><span class="kv-v">${esc(lockTimeoutLabel(lockCfg.timeout))}</span></div>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn sm" data-act="lock-now">${Ic('kunci',16)} Kunci sekarang</button>
+      <button class="btn sm ghost" data-act="lock-change">${Ic('ubah',15)} Ubah PIN</button>
+      <button class="btn sm ghost" data-act="lock-timeout">${Ic('timer',15)} Waktu kunci</button>
+    </div>
+    <button class="btn block ghost sm" style="margin-top:8px;color:var(--red)" data-act="lock-disable">Matikan kunci PIN</button>
+    <div class="field-hint" style="margin-top:10px">PIN hanya berlaku di perangkat ini dan tidak ikut sinkron ke akun. Saat aplikasi dibuka ulang, PIN selalu diminta.</div>` : `
+    <p style="font-size:12.5px;color:var(--ink-2);line-height:1.6;margin-bottom:12px">
+      Kunci aplikasi dengan PIN 4–6 angka supaya catatan pribadi (keuangan, siklus, jurnal) tidak bisa dibuka orang lain yang memegang HP-mu.
+    </p>
+    <button class="btn block soft sm" data-act="lock-setup">${Ic('kunci',18)} Aktifkan kunci PIN</button>
+    <div class="field-hint" style="margin-top:10px">PIN hanya tersimpan di perangkat ini dan tidak ikut sinkron ke akun. Kamu akan mendapat kode pemulihan satu kali saat mengaktifkannya.</div>`;
+
+  const themeVal = (() => { try { return Store.getTheme() || 'light'; } catch(_){ return 'light'; } })();
+  const themeLabel = themeVal === 'dark' ? 'Gelap · nyaman di malam hari'
+    : themeVal === 'auto' ? 'Ikut sistem HP'
+    : 'Terang (default)';
+  const bodyTampilan = `
+    <div class="seg-row" role="radiogroup" aria-label="Tema tampilan">
+      <button type="button" class="seg${themeVal === 'light' ? ' on' : ''}" data-act="set-theme" data-theme="light" aria-pressed="${themeVal === 'light'}">Terang</button>
+      <button type="button" class="seg${themeVal === 'dark' ? ' on' : ''}" data-act="set-theme" data-theme="dark" aria-pressed="${themeVal === 'dark'}">Gelap</button>
+      <button type="button" class="seg${themeVal === 'auto' ? ' on' : ''}" data-act="set-theme" data-theme="auto" aria-pressed="${themeVal === 'auto'}">Ikut sistem</button>
+    </div>
+    <div class="field-hint" style="margin-top:12px">Gelap nyaman di malam hari &amp; lebih hemat baterai (layar OLED). "Ikut sistem" otomatis menyesuaikan tema HP-mu.</div>`;
+
   return `
     <div class="card">
       <div style="display:flex;align-items:center;gap:14px;margin-bottom:6px">
-        <div class="avatar" style="width:56px;height:56px">${Ic(prof.sex === 'male' ? 'pria' : prof.sex === 'female' ? 'wanita' : 'profil',42)}</div>
+        <div class="avatar profile-ava" style="width:56px;height:56px">${profPh
+          ? `<img src="${esc(profPh)}" alt="Foto profil">`
+          : Ic(prof.sex === 'male' ? 'pria' : prof.sex === 'female' ? 'wanita' : 'profil',42)}</div>
         <div style="flex:1;min-width:0">
           <div style="font-size:18px;font-weight:700;letter-spacing:-.4px">${esc(prof.name)}</div>
           <div style="font-size:12.5px;color:var(--ink-3)">${prof.age} th · ${num(prof.height,0)} cm · ${num(p.weight,1)} kg</div>
@@ -3736,14 +4378,16 @@ function viewAtur(){
 
     <div class="section-label">Pengaturan</div>
     <div class="card card-tight acc-list">
+      ${aturAcc('tampilan', 'cermin', 'var(--violet-soft)', 'Tampilan', themeLabel, bodyTampilan)}
       ${aturAcc('rencana', 'rencana', 'var(--brand-soft)', 'Rencana diet', `${esc(plan.name)} · ${plan.fasting ? (plan.fasting.label || 'puasa') : plan.fasting52 ? 'puasa 5:2' : 'defisit ' + num(plan.deficit) + ' kkal'}`, bodyRencana)}
       ${aturAcc('preferensi', 'target', 'var(--blue-soft)', 'Preferensi', `${esc(Engine.ACTIVITY_LABEL[prof.activity])} · target ${num(p.targetWeight,1)} kg`, bodyPreferensi)}
       ${aturAcc('ibadah', 'catatan', 'var(--teal-soft)', 'Fitur ibadah', muslimOn ? 'Aktif · jadwal sholat, kiblat, Al-Qur\'an' : 'Nonaktif · fitur Islam disembunyikan', bodyIbadah)}
       ${aturAcc('air', 'air', 'var(--blue-soft)', 'Target air minum', `${num(wp.total)} ml · ${wp.glasses} gelas`, bodyAir)}
       ${aturAcc('puasa', 'puasa', 'var(--amber-soft, var(--brand-soft))', 'Ringkasan puasa', `${fs.sessions} sesi · ${num(fs.totalH,1)} jam`, bodyPuasa)}
       ${aturAcc('akun', 'profil', 'var(--brand-soft)', 'Akun', esc(acc.sub), accountBody())}
+      ${aturAcc('keamanan', 'kunci', 'var(--violet-soft)', 'Keamanan', lockOn ? 'PIN aktif · kunci otomatis ' + esc(lockTimeoutLabel(lockCfg.timeout)) : 'Kunci aplikasi dengan PIN', bodyKeamanan)}
       ${aturAcc('data', 'unduh', 'var(--blue-soft)', 'Data &amp; cadangan', 'Ekspor, impor, kalender, hapus data', bodyData)}
-      ${aturAcc('tentang', 'catatan', 'var(--bg-2)', 'Tentang', 'Versi 3.1 · mode offline', bodyTentang)}
+      ${aturAcc('tentang', 'catatan', 'var(--bg-2)', 'Tentang', appVer ? 'Versi v' + esc(appVer) + ' · pasang & cek pembaruan' : 'Pasang aplikasi & cek pembaruan', bodyTentang)}
     </div>
 
     ${muslimOn ? `
@@ -3762,20 +4406,6 @@ function viewAtur(){
       <div class="field-hint">Jadwal sholat memakai koordinat kotamu dan dihitung di HP — tanpa internet. Aplikasi ini tanpa iklan.</div>
     </div>` : ''}
 
-    <div class="section-label">Tampilan</div>
-    <div class="card card-tight">
-      <div class="list">
-        <button class="li" data-act="mascot-settings" style="width:100%;text-align:left">
-          <div class="avatar" style="width:38px;height:38px;background:var(--brand-soft)">${Ic('profil',22)}</div>
-          <div class="li-main">
-            <div class="li-title">Ekspresi maskot</div>
-            <div class="li-sub">${(Store.getSettings().mascot || {}).mode === 'manual' ? 'Dikunci manual' : 'Otomatis mengikuti data'}</div>
-          </div>
-          <span class="row-arrow">${Glyph('chevron',18)}</span>
-        </button>
-      </div>
-    </div>
-
     <div class="section-label">Masukan</div>
     <div class="card card-tight">
       <div class="list">
@@ -3792,6 +4422,14 @@ function viewAtur(){
           <div class="li-main">
             <div class="li-title">Masukan saya</div>
             <div class="li-sub">Lihat status &amp; balasan</div>
+          </div>
+          <span class="row-arrow">${Glyph('chevron',18)}</span>
+        </button>
+        <button class="li" data-act="app-update" style="width:100%;text-align:left">
+          <div class="avatar" style="width:38px;height:38px;background:var(--blue-soft)">${Ic('ulang',22)}</div>
+          <div class="li-main">
+            <div class="li-title">Cek pembaruan aplikasi</div>
+            <div class="li-sub">${appVer ? 'Versi terpasang: v' + esc(appVer) : 'Periksa versi terbaru'}</div>
           </div>
           <span class="row-arrow">${Glyph('chevron',18)}</span>
         </button>
@@ -4299,6 +4937,84 @@ function viewJadwal(){
 
   const isThisMonth = calMonth.y === new Date().getFullYear() && calMonth.m === new Date().getMonth();
 
+  const secs = [
+    { id:'agenda', label:'Agenda', icon:'checklist', html: `
+      ${dayTimelineCard(calSel)}
+
+      <div class="card">
+        <div class="card-head" style="margin-bottom:8px">
+          <div>
+            <div class="card-title">${dayDiffLabel(calSel)}</div>
+            <div class="card-sub">${fmtLong(calSel)}</div>
+          </div>
+          <button class="btn sm" data-act="add-task">${Glyph('plus',16)} Tugas</button>
+        </div>
+
+        ${list.length ? `
+          <div class="agenda-sum">
+            <span><b>${doneCount}</b>/${list.length} selesai</span>
+            <span>·</span>
+            <span>total ${Sched.fmtDur(totalMin)}</span>
+          </div>` : ''}
+
+        ${conv.length ? `<div class="note warn" style="margin:10px 0 4px;display:flex;gap:7px;align-items:flex-start">
+          ${Ic('peringatan',19)} <span><b>${conv.length} jadwal bertabrakan.</b> Geser salah satunya supaya tidak dobel waktu.</span>
+        </div>` : ''}
+
+        <div class="agenda-list">
+          ${shown.length ? shown.map(t => taskRow(t, calSel)).join('') : `<div class="empty" style="padding:20px 14px">
+            <div class="empty-emoji">${Ic('jadwal',40)}</div>
+            <div class="empty-t">Belum ada agenda</div>
+            <div class="empty-s">Tambahkan tugas, atau aktifkan rutinitas harianmu di bawah.</div>
+          </div>`}
+        </div>
+
+        ${list.length > 5 ? `<button class="btn block ghost sm" style="margin-top:8px" data-act="sched-more">
+          ${schedMore ? 'Ringkas daftar' : 'Lihat semua ' + list.length + ' agenda'}
+        </button>` : ''}
+
+        <div class="btn-row" style="margin-top:12px">
+          <button class="btn sm soft" data-act="check-slot">${Glyph('check',16)} Cek senggang</button>
+          <button class="btn sm ghost" data-act="export-ics">${Ic('jadwal',17)} Ke Kalender</button>
+        </div>
+      </div>
+
+      ${overdueCard()}` },
+    { id:'ingat', label:'Ingat', icon:'lonceng', html: `${quickReminderCard()}${taskNotifyCard()}` },
+    { id:'senggang', label:'Senggang', icon:'timer', html: `
+      <div class="card">
+        <div class="card-head" style="margin-bottom:6px">
+          <div class="card-title">Waktu senggang</div>
+          <div class="card-sub">di luar jam tidur</div>
+        </div>
+        ${slots.length ? `
+          <div class="slots">
+            ${slots.slice(0, 5).map(s => `<div class="slot">
+              <div class="slot-time">${s.start} – ${s.end}</div>
+              <div class="slot-dur">${Sched.fmtDur(s.minutes)}</div>
+            </div>`).join('')}
+          </div>
+          <div class="field-hint" style="margin-top:8px">Total kosong ${Sched.fmtDur(slots.reduce((a,s) => a + s.minutes, 0))} di antara jam bangun dan jam tidur.</div>
+        ` : `<div class="note warn" style="margin-top:0">Tidak ada slot ≥15 menit. Hari ini penuh — pertimbangkan memindahkan agenda.</div>`}
+      </div>` },
+    { id:'rutinitas', label:'Rutin', icon:'ulang', html: `
+      <div class="card card-tight">
+        <div class="card-head" style="margin-bottom:6px">
+          <div class="card-title">Rutinitas otomatis</div>
+          <button class="btn sm ghost" data-act="manage-routines" style="height:30px;padding:0 10px;font-size:12px">Kelola</button>
+        </div>
+        <div class="card-sub" style="margin-bottom:4px">Muncul otomatis di hari yang dipilih — cuci baju, olahraga, beres-beres.</div>
+        <div class="routine-chips">
+          ${Store.getRoutines().filter(r => r.active).map(r => `
+            <span class="pill plain">${Ic(catMeta(r.cat).icon,16)} ${esc(r.title)} · ${r.days.length === 7 ? 'tiap hari' : r.days.map(d => HARI[d]).join('·')}</span>
+          `).join('') || '<span class="card-sub">Belum ada rutinitas aktif.</span>'}
+        </div>
+        <button class="btn block ghost sm" style="margin-top:12px" data-act="manage-routines">${Ic('checklist',17)} Atur rutinitas</button>
+      </div>` },
+    { id:'belanja', label:'Belanja', icon:'belanja', html: shoppingCard() },
+    { id:'angka', label:'Angka', icon:'grafik', html: taskStatsCard() },
+  ];
+
   return `
     <div class="card cal">
       <div class="cal-head">
@@ -4342,85 +5058,7 @@ function viewJadwal(){
       </div>
     </div>
 
-    ${quickReminderCard()}
-
-    ${dayTimelineCard(calSel)}
-
-    <div class="card">
-      <div class="card-head" style="margin-bottom:8px">
-        <div>
-          <div class="card-title">${dayDiffLabel(calSel)}</div>
-          <div class="card-sub">${fmtLong(calSel)}</div>
-        </div>
-        <button class="btn sm" data-act="add-task">${Glyph('plus',16)} Tugas</button>
-      </div>
-
-      ${list.length ? `
-        <div class="agenda-sum">
-          <span><b>${doneCount}</b>/${list.length} selesai</span>
-          <span>·</span>
-          <span>total ${Sched.fmtDur(totalMin)}</span>
-        </div>` : ''}
-
-      ${conv.length ? `<div class="note warn" style="margin:10px 0 4px;display:flex;gap:7px;align-items:flex-start">
-        ${Ic('peringatan',19)} <span><b>${conv.length} jadwal bertabrakan.</b> Geser salah satunya supaya tidak dobel waktu.</span>
-      </div>` : ''}
-
-      <div class="agenda-list">
-        ${shown.length ? shown.map(t => taskRow(t, calSel)).join('') : `<div class="empty" style="padding:20px 14px">
-          <div class="empty-emoji">${Ic('jadwal',40)}</div>
-          <div class="empty-t">Belum ada agenda</div>
-          <div class="empty-s">Tambahkan tugas, atau aktifkan rutinitas harianmu di bawah.</div>
-        </div>`}
-      </div>
-
-      ${list.length > 5 ? `<button class="btn block ghost sm" style="margin-top:8px" data-act="sched-more">
-        ${schedMore ? 'Ringkas daftar' : 'Lihat semua ' + list.length + ' agenda'}
-      </button>` : ''}
-
-      <div class="btn-row" style="margin-top:12px">
-        <button class="btn sm soft" data-act="check-slot">${Glyph('check',16)} Cek senggang</button>
-        <button class="btn sm ghost" data-act="export-ics">${Ic('jadwal',17)} Ke Kalender</button>
-      </div>
-    </div>
-
-    ${overdueCard()}
-
-    ${taskStatsCard()}
-
-    ${shoppingCard()}
-
-    ${taskNotifyCard()}
-
-    <div class="card">
-      <div class="card-head" style="margin-bottom:6px">
-        <div class="card-title">Waktu senggang</div>
-        <div class="card-sub">di luar jam tidur</div>
-      </div>
-      ${slots.length ? `
-        <div class="slots">
-          ${slots.slice(0, 5).map(s => `<div class="slot">
-            <div class="slot-time">${s.start} – ${s.end}</div>
-            <div class="slot-dur">${Sched.fmtDur(s.minutes)}</div>
-          </div>`).join('')}
-        </div>
-        <div class="field-hint" style="margin-top:8px">Total kosong ${Sched.fmtDur(slots.reduce((a,s) => a + s.minutes, 0))} di antara jam bangun dan jam tidur.</div>
-      ` : `<div class="note warn" style="margin-top:0">Tidak ada slot ≥15 menit. Hari ini penuh — pertimbangkan memindahkan agenda.</div>`}
-    </div>
-
-    <div class="card card-tight">
-      <div class="card-head" style="margin-bottom:6px">
-        <div class="card-title">Rutinitas otomatis</div>
-        <button class="btn sm ghost" data-act="manage-routines" style="height:30px;padding:0 10px;font-size:12px">Kelola</button>
-      </div>
-      <div class="card-sub" style="margin-bottom:4px">Muncul otomatis di hari yang dipilih — cuci baju, olahraga, beres-beres.</div>
-      <div class="routine-chips">
-        ${Store.getRoutines().filter(r => r.active).map(r => `
-          <span class="pill plain">${Ic(catMeta(r.cat).icon,16)} ${esc(r.title)} · ${r.days.length === 7 ? 'tiap hari' : r.days.map(d => HARI[d]).join('·')}</span>
-        `).join('') || '<span class="card-sub">Belum ada rutinitas aktif.</span>'}
-      </div>
-      <button class="btn block ghost sm" style="margin-top:12px" data-act="manage-routines">${Ic('checklist',17)} Atur rutinitas</button>
-    </div>
+    ${secMenu('jadwal', secs, 'agenda')}
 
     <div style="height:6px"></div>
   `;
@@ -4898,6 +5536,7 @@ const PRAYER_DEFAULT = {
   hijriOffset: 0,             /* -2..+2 hari, untuk menyamakan dengan rukyat */
   notify: true,               /* tampilkan kartu pengingat di Hari Ini */
   preMin: 20,                 /* menit sebelum adzan untuk pengingat */
+  haidLibur: true,            /* saat haid: jadwal & pengingat sholat libur */
   qiblaBearing: 0,            /* arah HP saat kalibrasi (derajat) */
 };
 
@@ -4914,6 +5553,20 @@ function prayerCfg(){
 function savePrayerCfg(patch){
   const cur = prayerCfg();
   Store.setSetting('prayer', Object.assign({}, cur, patch));
+}
+
+/* Hari ini sedang haid (tanggal jatuh di rentang haid) → jadwal sholat libur.
+   Berlaku untuk profil perempuan dengan catatan siklus, dan hanya jika
+   pengaturan "libur saat haid" aktif. */
+function haidLiburToday(){
+  const cfg = prayerCfg();
+  if(!cfg.haidLibur) return false;
+  const prof = Store.getProfile();
+  if(!prof || prof.sex === 'male') return false;
+  const list = Store.getCycles();
+  if(!list || !list.length) return false;
+  const key = Store.todayKey();
+  return list.some(c => Cycle.isBleedDay(c, key, key));
 }
 
 /* Jadwal sholat hari ini (sudah termasuk offset hijriah tidak berpengaruh) */
@@ -4946,9 +5599,12 @@ function prayerNow(){
   const done = ib.prayers || {};
 
   /* sholat yang waktunya sudah lewat tapi belum dicentang.
-     Sholat yang waktunya sedang berjalan belum dihitung "lewat". */
+     Sholat yang waktunya sedang berjalan belum dihitung "lewat".
+     Saat haid, sholat fardhu libur — tidak ada yang dihitung terlewat. */
   const curKey = cur && !cur.prev ? cur.key : null;
-  const missed = Prayer.FARD.filter(k => t[k] != null && t[k] <= now && k !== curKey && !done[k]);
+  const missed = haidLiburToday()
+    ? []
+    : Prayer.FARD.filter(k => t[k] != null && t[k] <= now && k !== curKey && !done[k]);
 
   return { t, now, next: nx, current: cur, done, missed };
 }
@@ -4959,6 +5615,19 @@ function prayerRemindCard(){
   if(!isMuslim()) return '';
   const cfg = prayerCfg();
   if(!cfg.notify) return '';
+  /* Saat haid, jadwal sholat libur — tampilkan kartu libur, bukan pengingat. */
+  if(haidLiburToday()){
+    return `
+      <div class="remind-card" data-act="go-siklus">
+        <div class="remind-media">${Mascot.media('sayang', (Store.getProfile() || {}).sex || '')}</div>
+        <div class="remind-main">
+          <div class="remind-k">${Ic('lonceng',12)} Jadwal sholat libur</div>
+          <div class="remind-t">Hari ini sedang haid</div>
+          <div class="remind-s">Sholat fardhu libur dan tidak dihitung. Pengingat otomatis aktif lagi setelah haid selesai.</div>
+        </div>
+        <span class="remind-go">Siklus</span>
+      </div>`;
+  }
   const pr = prayerNow();
   if(!pr || !pr.next) return '';
 
@@ -5120,6 +5789,10 @@ function openWeatherSheet(tried){
 
 function weatherReload(){
   const city = prayerCfg().city;
+  /* Tutup sheet cuaca segera setelah tombol Perbarui ditekan supaya tidak
+     tertinggal terbuka; hasilnya langsung ditampilkan di kartu Hari Ini. */
+  const sh = $('#sheet');
+  if(sh && !sh.hidden) closeSheet();
   toast('Memperbarui cuaca…');
   Weather.refresh(city, rec => {
     const card = $('#wxCard');
@@ -5127,8 +5800,6 @@ function weatherReload(){
       card.dataset.stamp = rec ? String(rec.at) : 'fail';
       card.innerHTML = rec ? weatherInner(rec.wx, city, rec.age) : weatherUnavailable(city);
     }
-    const sheetOpen = $('#sheet') && !$('#sheet').hidden;
-    if(sheetOpen) openWeatherSheet(true);
     toast(rec ? 'Cuaca diperbarui' : 'Gagal memperbarui, cek koneksi');
   }, true);
 }
@@ -5172,13 +5843,17 @@ function ibHero(){
 
   let nextTxt = '—', countTxt = '', arTxt = '';
   let barPct = 0, barFrom = '', barTo = '';
-  if(pr && pr.next){
+  const libur = haidLiburToday();
+  if(libur){
+    nextTxt = 'Libur (haid)';
+    countTxt = 'Sholat fardhu libur hari ini';
+  } else if(pr && pr.next){
     const nx = pr.next;
     nextTxt = Prayer.LABEL[nx.key];
     arTxt = Prayer.ARAB[nx.key] || '';
     countTxt = `<b>${Prayer.humanGap(nx.inMin)}</b> lagi · pukul ${Prayer.fmt(nx.at)}${nx.nextDay ? ' besok' : ''}`;
   }
-  if(pr && pr.current){
+  if(!libur && pr && pr.current){
     const w = Prayer.windowOf(pr.t, pr.current.key);
     if(w && w.span > 0){
       barPct = clamp((pr.now - w.start) / w.span, 0, 1);
@@ -5195,7 +5870,7 @@ function ibHero(){
           <div class="ib-next">${esc(nextTxt)} ${arTxt ? `<span class="ib-ar" style="display:inline;font-size:14px">${arTxt}</span>` : ''}</div>
           <div class="ib-count">${countTxt || 'Atur lokasi untuk jadwal'}</div>
         </div>
-        <div class="ib-media">${Mascot.media(pr && pr.next && Math.round(pr.next.inMin) <= cfg.preMin ? 'sayang' : 'tenang', (Store.getProfile() || {}).sex || '')}</div>
+        <div class="ib-media">${Mascot.media(libur ? 'sayang' : (pr && pr.next && Math.round(pr.next.inMin) <= cfg.preMin ? 'sayang' : 'tenang'), (Store.getProfile() || {}).sex || '')}</div>
       </div>
       ${barFrom ? `
         <div class="ib-bar"><i style="width:${(barPct*100).toFixed(1)}%"></i></div>
@@ -5249,6 +5924,7 @@ function prayerListCard(){
   }).join('');
 
   const cfg = prayerCfg();
+  const libur = haidLiburToday();
   const curK = pr.current && !pr.current.prev ? pr.current.key : null;
   const curW = curK ? Prayer.windowOf(pr.t, curK) : null;
   const curPending = curK && !done[curK] && curW;
@@ -5261,8 +5937,12 @@ function prayerListCard(){
       <div class="card-sub" style="margin-bottom:8px">
         ${esc(Places.placeName(cfg.city))} · ${esc(Prayer.METHODS[cfg.method].label)} · Ashar ${cfg.asr === 2 ? 'Hanafi' : "Syafi'i"}
       </div>
+      ${libur ? `
+        <div class="note info" style="margin-top:4px;margin-bottom:10px">
+          <b>Hari ini sedang haid</b> — sholat fardhu libur dan tidak dihitung. Waktu di bawah hanya sebagai informasi; pengingat otomatis aktif lagi setelah haid selesai.
+        </div>` : ''}
       <div class="pray">${rows}</div>
-      ${pr.missed.length ? `<div class="note warn" style="margin-top:12px">
+      ${!libur && pr.missed.length ? `<div class="note warn" style="margin-top:12px">
         ${pr.missed.length} sholat waktunya sudah lewat dan belum ditandai: <b>${pr.missed.map(k => Prayer.LABEL[k]).join(', ')}</b>.
         Bisa diqadha sekarang.
       </div>` : ''}
@@ -5280,7 +5960,7 @@ function prayerListCard(){
 /* Kompas hidup: mengikuti sensor orientasi HP. Cincin kompas (U/T/S/B) dan
    jarum kiblat berputar berlawanan arah hadap HP, sehingga jarum selalu
    menunjuk arah kiblat yang benar di dunia nyata. */
-const Qibla = { heading:null, active:false, source:'', onAbs:null, onRel:null, raf:0 };
+const Qibla = { heading:null, active:false, source:'', onAbs:null, onRel:null, raf:0, timer:0 };
 
 function qiblaCard(){
   const cfg = prayerCfg();
@@ -5316,13 +5996,34 @@ function qiblaCard(){
         <span class="qibla-live-tx" id="qiblaLiveTx"></span>
         <b id="qiblaLiveDeg"></b>
       </div>
-      <button type="button" class="btn block soft sm qibla-btn" data-act="qibla-start" id="qiblaStartBtn" style="margin-top:14px" ${h != null ? 'hidden' : ''}>${Ic('target',16)} Aktifkan kompas</button>
+      <button type="button" class="btn block soft sm qibla-btn" data-act="qibla-start" id="qiblaStartBtn" style="margin-top:14px" ${h != null ? 'hidden' : ''}>${Ic('target',16)} Cari kiblat</button>
       <div class="note info" style="margin-top:12px;font-size:11px" id="qiblaNote">
         ${h != null
           ? 'Pegang HP mendatar, lalu putar perlahan sampai jarum kiblat sejajar dengan penanda di atas. Huruf <b>U</b> menunjukkan arah utara sebenarnya.'
-          : `Arah kiblat dihitung dari <b>${esc(Places.placeName(cfg.city))}</b>. Tekan <b>Aktifkan kompas</b>, lalu putar HP sampai panah kiblat sejajar dengan penanda di atas.`}
+          : `Arah kiblat dihitung dari <b>${esc(Places.placeName(cfg.city))}</b>. Tekan <b>Cari kiblat</b> untuk mengaktifkan kompas, lalu putar HP sampai panah kiblat sejajar dengan penanda di atas.`}
       </div>
     </div>`;
+}
+
+function qiblaSetBusy(busy, failed){
+  const btn = document.getElementById('qiblaStartBtn');
+  const live = document.getElementById('qiblaLive');
+  const tx = document.getElementById('qiblaLiveTx');
+  const dg = document.getElementById('qiblaLiveDeg');
+  if(btn){
+    btn.hidden = false;
+    btn.disabled = !!busy;
+    btn.classList.toggle('busy', !!busy);
+    btn.innerHTML = `${Ic('target',16)} ${busy
+      ? 'Mencari sensor kompas…'
+      : (failed ? 'Coba cari kiblat lagi' : 'Cari kiblat')}`;
+  }
+  if(live){
+    live.hidden = !busy;
+    live.classList.remove('align');
+  }
+  if(tx) tx.textContent = busy ? 'Mengaktifkan sensor kompas…' : '';
+  if(dg) dg.textContent = '';
 }
 
 function qiblaApply(){
@@ -5342,7 +6043,7 @@ function qiblaApply(){
   const btn = document.getElementById('qiblaStartBtn');
   if(live) live.hidden = false;
   if(live) live.classList.toggle('align', align);
-  if(btn) btn.hidden = true;
+  if(btn){ btn.hidden = true; btn.disabled = false; }
   if(tx) tx.textContent = align ? 'Sudah menghadap kiblat' : `Arah hadap HP ${Math.round(h)}° · ${Prayer.compass(h)}`;
   if(dg) dg.textContent = align ? 'Tepat ✓' : Math.abs(diff) < 1 ? 'sejajar'
     : (diff > 0 ? `putar ${Math.round(diff)}° ke kanan` : `putar ${Math.round(-diff)}° ke kiri`);
@@ -5352,60 +6053,90 @@ function qiblaOnEvent(e, absolute){
   let h = null;
   if(typeof e.webkitCompassHeading === 'number' && isFinite(e.webkitCompassHeading) && e.webkitCompassHeading >= 0){
     h = e.webkitCompassHeading;            /* iOS: sudah searah jarum jam dari utara */
+    absolute = true;
   } else if(typeof e.alpha === 'number' && isFinite(e.alpha)){
-    if(absolute || Qibla.source !== 'abs') h = 360 - e.alpha;
+    /* Event absolute selalu dipakai; event relatif hanya selama belum ada
+       data absolute supaya arah utara tidak tertimpa nilai relatif. */
+    if(absolute || e.absolute === true || Qibla.source !== 'abs'){
+      h = 360 - e.alpha;
+      if(absolute || e.absolute === true) absolute = true;
+    }
   }
   if(h == null) return;
   if(absolute) Qibla.source = 'abs';
+  if(Qibla.timer){ clearTimeout(Qibla.timer); Qibla.timer = 0; }
   Qibla.heading = ((h % 360) + 360) % 360;
   if(!Qibla.raf){
     Qibla.raf = requestAnimationFrame(() => { Qibla.raf = 0; qiblaApply(); });
   }
 }
 
-function qiblaStart(){
-  const attach = () => {
-    if(Qibla.active) return;
-    Qibla.active = true;
-    Qibla.onAbs = e => qiblaOnEvent(e, true);
-    Qibla.onRel = e => { if(Qibla.source !== 'abs') qiblaOnEvent(e, false); };
-    window.addEventListener('deviceorientationabsolute', Qibla.onAbs, true);
-    window.addEventListener('deviceorientation', Qibla.onRel, true);
-  };
-  if(Qibla.active){
-    if(Qibla.heading == null) toast('Kompas belum mengirim data — perangkat ini mungkin tidak punya sensor kompas.');
-    return;
-  }
-  const DOE = window.DeviceOrientationEvent;
-  if(!('DeviceOrientationEvent' in window)){
-    toast('Perangkat ini tidak punya sensor kompas. Gunakan angka derajat di samping.');
-    return;
-  }
-  if(typeof DOE.requestPermission === 'function'){
-    /* iOS: izin gerakan harus diminta dari sentuhan pengguna. */
-    DOE.requestPermission().then(res => {
-      if(res === 'granted'){ attach(); toast('Kompas aktif — putar HP perlahan'); }
-      else toast('Izin kompas ditolak. Aktifkan izin gerakan di pengaturan browser.');
-    }).catch(() => toast('Kompas tidak bisa diaktifkan di perangkat ini'));
-  } else {
-    attach();
-    if(Qibla.heading == null) toast('Kompas aktif — putar HP perlahan');
-  }
-}
-
-function qiblaStop(){
+function qiblaDetach(){
   if(Qibla.onAbs) window.removeEventListener('deviceorientationabsolute', Qibla.onAbs, true);
   if(Qibla.onRel) window.removeEventListener('deviceorientation', Qibla.onRel, true);
   Qibla.onAbs = Qibla.onRel = null;
   Qibla.active = false;
+  if(Qibla.timer){ clearTimeout(Qibla.timer); Qibla.timer = 0; }
+}
+
+/* Dipanggil dari tombol "Cari kiblat" (gestur ketukan pengguna), supaya
+   permintaan izin sensor iOS/Android selalu dianggap sah oleh browser. */
+function qiblaStart(){
+  const DOE = window.DeviceOrientationEvent;
+  if(!('DeviceOrientationEvent' in window) && !('ondeviceorientation' in window)){
+    toast('Perangkat ini tidak punya sensor kompas. Gunakan angka derajat di samping.');
+    return;
+  }
+
+  const begin = () => {
+    /* Ikat ulang dari awal: memperbaiki listener yang macet/tidak pernah
+       mengirim data tanpa perlu memuat ulang aplikasi. */
+    qiblaDetach();
+    Qibla.heading = null;
+    Qibla.source = '';
+    Qibla.active = true;
+    Qibla.onAbs = e => qiblaOnEvent(e, true);
+    Qibla.onRel = e => qiblaOnEvent(e, e.absolute === true);
+    window.addEventListener('deviceorientationabsolute', Qibla.onAbs, true);
+    window.addEventListener('deviceorientation', Qibla.onRel, true);
+    qiblaSetBusy(true);
+    Qibla.timer = setTimeout(() => {
+      Qibla.timer = 0;
+      if(Qibla.heading == null){
+        qiblaDetach();
+        qiblaSetBusy(false, true);
+        toast('Kompas belum mengirim data. Pastikan izin sensor aktif dan perangkat punya kompas.');
+      }
+    }, 4500);
+    toast('Kompas aktif — putar HP perlahan');
+  };
+
+  if(typeof DOE.requestPermission === 'function'){
+    /* iOS: izin gerakan harus diminta dari sentuhan pengguna. */
+    qiblaSetBusy(true);
+    DOE.requestPermission().then(res => {
+      if(res === 'granted') begin();
+      else { qiblaSetBusy(false, true); toast('Izin kompas ditolak. Aktifkan izin gerakan di pengaturan browser.'); }
+    }).catch(() => { qiblaSetBusy(false, true); toast('Kompas tidak bisa diaktifkan di perangkat ini'); });
+  } else {
+    begin();
+  }
+}
+
+function qiblaStop(){
+  qiblaDetach();
+  Qibla.heading = null;
+  Qibla.source = '';
 }
 
 /* Dipanggil setelah tab Ibadah digambar. */
 function qiblaAfterRender(){
+  /* Kompas hanya perlu hidup saat panel kiblat memang sedang tampil. */
+  if(!document.getElementById('qiblaRot')) return;
   if(Qibla.heading != null) qiblaApply();
-  const DOE = window.DeviceOrientationEvent;
-  /* Selain iOS, sensor bisa langsung diikat tanpa izin khusus. */
-  if(DOE && typeof DOE.requestPermission !== 'function') qiblaStart();
+  /* Sengaja tidak mengaktifkan sensor otomatis: pengguna menekan tombol
+     "Cari kiblat" agar izin/aktivasi sensor terjadi dari gestur ketukan
+     (lebih andal di iOS maupun Chrome Android). */
 }
 
 /* ---------- Kalender Hijriah ---------- */
@@ -5528,7 +6259,7 @@ function ibadahTodayCard(){
       <div class="pages-row" style="margin-bottom:10px">
         <div class="pages-l">
           <b>Tilawah Al-Qur'an</b>
-          <span>${ib.pages ? ib.pages + ' halaman hari ini' : 'Belum ada catatan'}</span>
+          <span>${qrTodaySummary() ? qrTodaySummary() + ' hari ini' : 'Belum ada catatan'}</span>
         </div>
         <div class="pages-ctrl">
           <button data-act="pages-step" data-step="-1" aria-label="Kurangi">−</button>
@@ -5575,11 +6306,14 @@ function ibadahStatsCard(){
   const st = Store.ibadahStats(7);
   const streak = Store.ibadahStreak();
   const keys = Store.lastNDays(7);
+  const qlog = Store.getQuran().log || {};
+  const weekAyat = keys.reduce((a, k) => a + (qlog[k] || 0), 0);
   const perDay = keys.map(k => {
     const v = Store.getIbadah(k);
     const n = Object.keys(v.prayers || {}).length;
-    return { key: k, n };
+    return { key: k, n, haid: Store.isHaidKey(k) };
   });
+  const haidDays = perDay.filter(d => d.haid).length;
   const maxN = 5;
 
   return `
@@ -5597,13 +6331,18 @@ function ibadahStatsCard(){
       <div class="ib-week">
         ${perDay.map(d => {
           const dow = ['Ahad','Sen','Sel','Rab','Kam','Jum','Sab'][Store.parseKey(d.key).getDay()];
-          return `<div>
+          return d.haid
+            ? `<div class="ib-day libur" title="Haid — sholat libur, tidak dihitung">
+            <i><span class="libur-x"></span></i>
+            <b>${dow}</b>
+          </div>`
+            : `<div class="ib-day">
             <i><span style="height:${(d.n/maxN*100).toFixed(0)}%"></span></i>
             <b>${dow}</b>
           </div>`;
         }).join('')}
       </div>
-      <div class="card-sub" style="margin-top:10px">${st.pages} halaman tilawah · ${st.fasts} hari puasa</div>
+      <div class="card-sub" style="margin-top:10px">${st.pages} halaman tilawah · ${weekAyat} ayat 7 hari · ${st.fasts} hari puasa${haidDays ? ` · ${haidDays} hari libur haid` : ''}</div>
     </div>`;
 }
 
@@ -5696,20 +6435,37 @@ function sunnahCard(){
 
 /* ---------- Halaman Ibadah ---------- */
 
+/* Seksi aktif tab Ibadah (menu button berjajar di atas konten). */
+let ibSection = 'prayer';
+
 function viewIbadah(){
   const p = P();
   if(!p) return '';
+  const secs = [
+    { id:'prayer',   label:'Sholat',    icon:'jam',       html: prayerListCard() },
+    { id:'amalan',   label:'Amalan',    icon:'checklist', html: ibadahTodayCard() },
+    { id:'quran',    label:"Al-Qur'an", icon:'belajar',   html: quranCard() },
+    { id:'qibla',    label:'Kiblat',    icon:'target',    html: qiblaCard() },
+    { id:'kalender', label:'Kalender',  icon:'jadwal',    html: hijCalendarCard() + hijEventsCard() },
+    { id:'sunnah',   label:'Sunnah',    icon:'puasa',     html: sunnahCard() },
+    { id:'doa',      label:'Doa',       icon:'catatan',   html: doaCard() },
+    { id:'statistik',label:'Statistik', icon:'rencana',   html: ibadahStatsCard() },
+  ].filter(s => s.html);
+  if(!secs.some(s => s.id === ibSection)) ibSection = secs.length ? secs[0].id : '';
+  const active = secs.find(s => s.id === ibSection);
   return `
     ${ibHero()}
-    ${prayerListCard()}
-    ${ibadahTodayCard()}
-    ${quranCard()}
-    ${qiblaCard()}
-    ${hijCalendarCard()}
-    ${hijEventsCard()}
-    ${ibadahStatsCard()}
-    ${sunnahCard()}
-    ${doaCard()}
+    <nav class="ib-menu" role="tablist" aria-label="Menu ibadah">
+      ${secs.map(s => `
+        <button type="button" class="ib-menu-btn ${s.id === ibSection ? 'active' : ''}" role="tab"
+          aria-selected="${s.id === ibSection ? 'true' : 'false'}" data-ib-sec="${s.id}">
+          <span class="ib-menu-ic">${Ic(s.icon, 18)}</span>
+          <span class="ib-menu-tx">${esc(s.label)}</span>
+        </button>`).join('')}
+    </nav>
+    <div class="ib-panel" role="tabpanel" id="ibPanel" aria-label="${esc(active ? active.label : 'Ibadah')}">
+      ${active ? active.html : ''}
+    </div>
     <div class="note info" style="font-size:11.5px">
       Jadwal sholat dihitung sendiri dari posisi matahari (hisab) — tanpa internet.
       Untuk tarawih, Id, dan puasa Ramadhan, tetap ikuti pengumuman pemerintah setempat.
@@ -5725,6 +6481,184 @@ function viewIbadah(){
    ========================================================================== */
 
 let qrView = { mode:'list', surah:null, q:'', ayah:null };
+
+/* Penghitung ayat tilawah harian: ayat baru yang terlewati saat membaca
+   otomatis menambah log hari ini (settings.quran.log), lalu ditampilkan
+   sebagai progres target di kartu Al-Qur'an dan bilah bawah pembaca. */
+let qrTrack = { s: 0, max: 0 };
+
+function qrLogToday(){
+  const q = Store.getQuran();
+  return (q.log && q.log[Store.todayKey()]) || 0;
+}
+function qrAddAyat(n){
+  const add = Math.round(+n || 0);
+  if(add <= 0) return qrLogToday();
+  const q = Store.getQuran();
+  const key = Store.todayKey();
+  const log = Object.assign({}, q.log || {});
+  log[key] = Math.min(2000, (log[key] || 0) + add);
+  const keys = Object.keys(log).sort();
+  while(keys.length > 180) delete log[keys.shift()];
+  Store.setQuran({ log });
+  return log[key];
+}
+/* Rekap 7 hari terakhir (paling lama → hari ini). */
+function qrWeek(){
+  const q = Store.getQuran();
+  const log = q.log || {};
+  const keys = Store.lastNDays(7);
+  const labels = ['Min','Sen','Sel','Rab','Kam','Jum','Sab'];
+  return keys.map((k, i) => ({
+    key: k,
+    ayat: log[k] || 0,
+    dow: labels[Store.parseKey(k).getDay()],
+    today: i === keys.length - 1,
+  }));
+}
+function qrTodaySummary(){
+  const ib = Store.getIbadah(Store.todayKey());
+  const todayA = qrLogToday();
+  const parts = [];
+  if(ib.pages) parts.push(ib.pages + ' halaman');
+  if(todayA) parts.push(todayA + ' ayat');
+  return parts.join(' · ');
+}
+/* Perbarui tulisan bilah bawah pembaca (halaman + progres ayat target). */
+function qrPaintFoot(){
+  const ib = Store.getIbadah(Store.todayKey());
+  const q = Store.getQuran();
+  const todayA = qrLogToday();
+  const sub = $('#qrFootSub'), n = $('#qrFootN');
+  if(sub) sub.textContent = (ib.pages || 0) + ' halaman · ' + (q.target ? todayA + '/' + q.target : todayA) + ' ayat';
+  if(n) n.textContent = ib.pages || 0;
+}
+
+/* Teks Al-Qur'an (total ±3,3 MB) tidak ikut dimuat saat aplikasi dibuka.
+   Data dipecah menjadi file kecil:
+     js/quran-meta.js — daftar 114 surat (dipakai untuk kartu & daftar surat)
+     js/quran-N.js    — ayat surat ke-N (dimuat saat surat itu dibuka)
+   Setiap bagian otomatis tersimpan di cache service worker saat diakses,
+   jadi kunjungan berikutnya instan. Setelah aplikasi terbuka, semua bagian
+   diunduh diam-diam di latar belakang (quranPreload) supaya Al-Qur'an siap
+   dibaca penuh — juga tanpa internet. */
+let quranMetaPromise = null;
+let quranLoad = { active:false, done:false, failed:false, known:false, pct:0 };
+const quranSurahLoading = {};
+
+/* Versi aset diambil dari src app.js supaya selalu sama dengan rilis ini. */
+function quranVer(){
+  const src = (document.querySelector('script[src*="js/app.js"]') || { getAttribute(){ return ''; } }).getAttribute('src') || '';
+  const m = src.match(/[?&]v=(\d+)/);
+  return m ? m[1] : '1';
+}
+
+/* Sisipkan <script> eksternal; selesai bila sudah terunduh & tereksekusi. */
+function quranInject(url){
+  return new Promise(resolve => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.async = true;
+    s.onload = () => resolve(true);
+    s.onerror = () => { if(s.parentNode) s.parentNode.removeChild(s); resolve(false); };
+    document.head.appendChild(s);
+  });
+}
+
+function quranPaintProgress(){
+  const pctEl = document.getElementById('qrLoadPct');
+  const barEl = document.getElementById('qrLoadBar');
+  const fillEl = document.getElementById('qrLoadFill');
+  const subEl = document.getElementById('qrLoadSub');
+  const labelEl = document.getElementById('qrLoadLabel');
+  if(!pctEl || !barEl || !fillEl) return;
+  const st = quranLoad;
+  barEl.classList.remove('indet', 'err', 'done');
+  if(st.done){
+    barEl.classList.add('done');
+    fillEl.style.width = '100%';
+    pctEl.textContent = '100%';
+    if(labelEl) labelEl.textContent = "Al-Qur'an siap";
+    if(subEl) subEl.textContent = 'Membuka tampilan…';
+    return;
+  }
+  if(st.failed){
+    barEl.classList.add('err');
+    fillEl.style.width = '100%';
+    pctEl.textContent = 'Gagal';
+    if(labelEl) labelEl.textContent = 'Gagal memuat daftar surat';
+    if(subEl) subEl.textContent = 'Periksa koneksi internet lalu coba lagi.';
+    return;
+  }
+  if(st.known){
+    fillEl.style.width = st.pct + '%';
+    pctEl.textContent = st.pct + '%';
+    if(labelEl) labelEl.textContent = "Mengunduh teks Al-Qur'an…";
+    if(subEl) subEl.textContent = 'Surat dimuat bertahap; yang sudah dibuka bisa dibaca tanpa internet.';
+  } else {
+    barEl.classList.add('indet');
+    fillEl.style.width = '38%';
+    pctEl.textContent = '···';
+    if(labelEl) labelEl.textContent = 'Memuat daftar surat…';
+    if(subEl) subEl.textContent = 'Surat dimuat bertahap; yang sudah dibuka bisa dibaca tanpa internet.';
+  }
+}
+
+/* Muat daftar surat (quran-meta.js). Dipanggil saat seksi Al-Qur'an dibuka. */
+function ensureQuranMeta(){
+  const q = window.QURAN;
+  if(q && Array.isArray(q.meta) && q.meta.length) return Promise.resolve(true);
+  if(quranMetaPromise) return quranMetaPromise;
+  quranLoad = { active:true, done:false, failed:false, known:false, pct:0 };
+  quranPaintProgress();
+  quranMetaPromise = quranInject('js/quran-meta.js?v=' + quranVer()).then(ok => {
+    const good = ok && !!(window.QURAN && Array.isArray(window.QURAN.meta) && window.QURAN.meta.length);
+    quranLoad.active = false;
+    quranLoad.done = !!good;
+    quranLoad.failed = !good;
+    if(good) quranLoad.pct = 100;
+    quranMetaPromise = null;
+    quranPaintProgress();
+    return !!good;
+  });
+  return quranMetaPromise;
+}
+
+/* Muat ayat satu surat (quran-N.js). Satu unduhan untuk surat yang sama. */
+function ensureQuranSurah(n){
+  n = Math.round(+n);
+  if(!n) return Promise.resolve(false);
+  const q = window.QURAN;
+  if(q && q.ayat && q.ayat[n]) return Promise.resolve(true);
+  if(quranSurahLoading[n]) return quranSurahLoading[n];
+  quranSurahLoading[n] = quranInject('js/quran-' + n + '.js?v=' + quranVer()).then(ok => {
+    delete quranSurahLoading[n];
+    return !!ok && !!(window.QURAN && window.QURAN.ayat && window.QURAN.ayat[n]);
+  });
+  return quranSurahLoading[n];
+}
+
+/* Unduh diam-diam semua bagian Al-Qur'an setelah aplikasi terbuka, pelan-pelan
+   (satu surat tiap beberapa saat, istirahat saat tab tersembunyi/offline)
+   supaya tidak mengganggu pemakaian. Hasilnya: Al-Qur'an langsung bisa dibuka
+   dan tetap bisa dibaca tanpa internet. */
+let quranPreloadStarted = false;
+function quranPreload(){
+  if(quranPreloadStarted) return;
+  quranPreloadStarted = true;
+  if(!isMuslim()) return;
+  ensureQuranMeta().then(ok => {
+    if(!ok) return;
+    let n = 1;
+    const next = () => {
+      if(n > 114) return;
+      if(!navigator.onLine){ setTimeout(next, 8000); return; }
+      if(document.hidden){ setTimeout(next, 5000); return; }
+      ensureQuranSurah(n).then(() => { n++; setTimeout(next, 300); });
+    };
+    setTimeout(next, 1200);
+  });
+}
 
 function quranMeta(){
   const q = window.QURAN;
@@ -5755,11 +6689,54 @@ function qrPlace(s){
 
 function quranCard(){
   const meta = quranMeta();
-  if(!meta.length) return '';
+  if(!meta.length){
+    const st = quranLoad;
+    const failed = !st.active && st.failed;
+    const known = st.known;
+    const pct = known ? st.pct : 0;
+    return `
+      <div class="card" id="qrLoadingCard">
+        <div class="card-head" style="margin-bottom:10px">
+          <div class="card-title">${Ic('belajar',17)} Al-Qur'an</div>
+        </div>
+        <div class="qr-load-row">
+          <span class="qr-load-t" id="qrLoadLabel">${failed
+            ? 'Gagal memuat daftar surat'
+            : 'Memuat daftar surat…'}</span>
+          <span class="qr-load-p" id="qrLoadPct">${failed ? 'Gagal' : (known ? pct + '%' : '···')}</span>
+        </div>
+        <div class="qr-bar qr-load-bar ${failed ? 'err' : (known ? '' : 'indet')}" id="qrLoadBar">
+          <i id="qrLoadFill" style="width:${failed ? 100 : (known ? pct : 38)}%"></i>
+        </div>
+        <div class="card-sub" id="qrLoadSub" style="margin-top:8px">${failed
+          ? 'Periksa koneksi internet lalu coba lagi.'
+          : 'Surat dimuat bertahap; yang sudah dibuka bisa dibaca tanpa internet.'}</div>
+        ${failed ? `<button class="btn block soft sm" style="margin-top:12px" data-act="quran-open" data-s="1">Coba lagi</button>` : ''}
+      </div>`;
+  }
   const q = Store.getQuran();
   const nKhatam = Object.keys(q.khatam).length;
   const pct = meta.length ? Math.round(nKhatam / meta.length * 100) : 0;
   const last = q.last ? quranSurah(q.last.s) : null;
+
+  /* Target & rekap tilawah mingguan */
+  const target = q.target || 0;
+  const todayA = qrLogToday();
+  const week = qrWeek();
+  const weekTotal = week.reduce((a, d) => a + d.ayat, 0);
+  const hitDays = target ? week.filter(d => d.ayat >= target).length : 0;
+  const weekMax = Math.max(1, target, ...week.map(d => d.ayat));
+  const todayPct = target ? Math.min(100, Math.round(todayA / target * 100)) : 0;
+
+  /* Daftar penanda ayat (satu per surat), urut nomor surat */
+  const marks = Object.keys(q.marks || {})
+    .map(k => ({ n: Math.round(+k), a: q.marks[k] }))
+    .filter(m => quranSurah(m.n))
+    .sort((a, b) => a.n - b.n)
+    .map(m => ({ n: m.n, a: m.a, name: quranSurah(m.n).name }));
+
+  const resumeS = last || quranSurah(1);
+  const resumeA = last ? q.last.a : 1;
 
   return `
     <div class="card">
@@ -5768,7 +6745,7 @@ function quranCard(){
         <span class="badge ${nKhatam ? 'green' : 'blue'}">${nKhatam}/${meta.length} surat</span>
       </div>
       <div class="qr-hint">114 surat lengkap — teks Arab, latin, dan terjemahan. Tersimpan di HP, bisa dibaca tanpa internet.</div>
-      <button class="qr-resume" data-act="quran-open" data-s="${last ? last.n : 1}">
+      <button class="qr-resume" data-act="quran-open" data-s="${resumeS ? resumeS.n : 1}" data-a="${resumeA}">
         <span class="qr-resume-ic">${Ic('belajar',20)}</span>
         <span class="qr-resume-main">
           <span class="qr-resume-t">${last ? 'Lanjut baca' : 'Mulai membaca'}</span>
@@ -5782,15 +6759,329 @@ function quranCard(){
       <div class="card-sub" style="margin-top:7px">${nKhatam
         ? pct + '% khatam · ' + nKhatam + ' surat sudah ditandai selesai'
         : 'Belum ada surat yang ditandai selesai'}</div>
-      <button class="btn block soft sm" style="margin-top:12px" data-act="quran-list">
-        ${Glyph('search',15)} Daftar 114 surat
+    </div>
+
+    <div class="card">
+      <div class="card-head" style="margin-bottom:8px">
+        <div class="card-title">${Ic('target',17)} Target tilawah</div>
+        <button class="btn sm ghost" data-act="quran-target" style="height:30px;padding:0 10px;font-size:12px">${target ? 'Ubah' : 'Atur'}</button>
+      </div>
+      ${target ? `
+        <div class="qr-tg-row">
+          <div class="qr-tg-main">
+            <b>${num(todayA)} <span>/ ${num(target)} ayat</span></b>
+            <small>${todayA >= target
+              ? 'Target hari ini tercapai — semoga istiqamah.'
+              : 'Kurang ' + num(target - todayA) + ' ayat lagi untuk target hari ini.'}</small>
+          </div>
+          <span class="badge ${todayA >= target ? 'green' : 'blue'}">${todayPct}%</span>
+        </div>
+        <div class="qr-bar"><i style="width:${todayPct}%"></i></div>
+      ` : `<div class="qr-hint" style="margin-bottom:0">Target harian sedang mati. Aktifkan supaya tilawah harianmu lebih terukur dan mudah dievaluasi tiap minggu.</div>`}
+      <div class="qr-week-wrap">
+        <div class="qr-week-head">
+          <span>Rekap 7 hari terakhir</span>
+          <b>${num(weekTotal)} ayat${target ? ' · ' + hitDays + '/7 hari tercapai' : ''}</b>
+        </div>
+        <div class="qr-week">
+          ${week.map(d => `
+            <div class="${[d.ayat > 0 ? 'hit' : '', d.today ? 'today' : ''].filter(Boolean).join(' ')}" title="${fmtShort(d.key)}: ${num(d.ayat)} ayat">
+              <i><span style="height:${d.ayat ? Math.max(8, Math.round(d.ayat / weekMax * 100)) : 0}%"></span></i>
+              <b>${d.today ? 'Ini' : d.dow}</b>
+              <em>${d.ayat ? num(d.ayat) : '–'}</em>
+            </div>`).join('')}
+        </div>
+      </div>
+    </div>
+
+    ${marks.length ? `
+      <div class="card">
+        <div class="card-head" style="margin-bottom:8px">
+          <div class="card-title">${Ic('catatan',17)} Penanda ayat</div>
+          <span class="badge blue">${marks.length} tersimpan</span>
+        </div>
+        <div class="card-sub" style="margin-bottom:9px">Tekan penanda untuk langsung membuka surat di ayat itu.</div>
+        <div class="qr-mark-chips">
+          ${marks.map(m => `
+            <button class="qr-mark-chip" data-act="quran-open" data-s="${m.n}" data-a="${m.a}">
+              ${esc(m.name)} <span>· ${m.a}</span>
+            </button>`).join('')}
+        </div>
+      </div>` : ''}
+
+    <button class="btn block soft sm" data-act="quran-list" style="margin-top:2px">
+      ${Glyph('search',15)} Daftar 114 surat
+    </button>`;
+}
+
+/* ---------- Sheet: atur target tilawah harian ---------- */
+
+function openQuranTarget(){
+  const cur = Store.getQuran().target || 0;
+  const opts = [3, 5, 10, 15, 20, 30];
+  const custom = cur > 0 && opts.indexOf(cur) < 0 ? cur : '';
+  openSheet('Target tilawah', 'Berapa ayat yang ingin kamu baca tiap hari?', `
+    <div class="note info" style="margin-bottom:12px">
+      Progres dihitung otomatis saat kamu membaca di pembaca Al-Qur'an — setiap ayat baru yang terlewati menambah hitungan hari ini. Catatan halaman tetap bisa diatur manual di bilah bawah pembaca.
+    </div>
+    <div class="qr-target-opts">
+      ${opts.map(v => `
+        <button type="button" class="qr-target-opt ${cur === v ? 'on' : ''}" data-act="quran-target-set" data-v="${v}" aria-pressed="${cur === v}">
+          <b>${v}</b><span>ayat / hari</span>
+        </button>`).join('')}
+      <button type="button" class="qr-target-opt ${cur === 0 ? 'on' : ''}" data-act="quran-target-set" data-v="0" aria-pressed="${cur === 0}">
+        <b>Off</b><span>tanpa target</span>
       </button>
-    </div>`;
+    </div>
+    <div class="field" style="margin-top:14px">
+      <label class="field-label">Atau isi sendiri (1–300 ayat)</label>
+      <div class="qr-target-custom">
+        <input class="input" id="qrTargetCustom" type="number" inputmode="numeric" min="1" max="300" placeholder="mis. 8" value="${custom}">
+        <button type="button" class="btn sm" data-act="quran-target-custom">Simpan</button>
+      </div>
+      <div class="field-hint">Tips: 1 halaman mushaf ±10–15 ayat. Mulai kecil dan konsisten lebih baik daripada besar tapi jarang.</div>
+    </div>
+  `);
+}
+
+/* ======================================================================
+   LAPORAN BULANAN SIAP CETAK
+   ====================================================================== */
+
+function openReportSheet(){
+  const now = new Date();
+  const cur = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  openSheet('Laporan bulanan', 'Pilih bulan, lalu cetak atau simpan sebagai PDF.', `
+    <div class="note info" style="margin-bottom:12px">
+      Rekap otomatis gabungan: kalori &amp; nutrisi, berat, air, aktivitas, tilawah &amp; ibadah, dan keuangan Monetra. Disusun rapi untuk dicetak kertas A4.
+    </div>
+    <div class="field">
+      <label class="field-label">Bulan laporan</label>
+      <input class="input" id="rpMonth" type="month" value="${cur}" min="2020-01" max="${cur}">
+    </div>
+    <button class="btn block" style="margin-top:8px" data-act="report-build">${Ic('rencana',17)} Buat laporan</button>
+  `);
+}
+
+/* Kunci tanggal (YYYY-MM-DD) untuk seluruh hari pada bulan ym. */
+function reportMonthKeys(ym){
+  const y = +ym.slice(0, 4), m = +ym.slice(5, 7);
+  const n = new Date(y, m, 0).getDate();
+  const keys = [];
+  for(let d = 1; d <= n; d++) keys.push(ym + '-' + String(d).padStart(2, '0'));
+  return keys;
+}
+
+/* Ringkasan keuangan bulan itu dari data Monetra. */
+function reportFinance(ym){
+  const f = Store.getFinance();
+  let income = 0, expense = 0, transfer = 0, billsPaid = 0;
+  const byCat = {};
+  (f.txs || []).forEach(t => {
+    if(String(t.date || '').slice(0, 7) !== ym) return;
+    if(t.type === 'income') income += t.amount || 0;
+    else if(t.type === 'expense'){ expense += t.amount || 0; byCat[t.category] = (byCat[t.category] || 0) + (t.amount || 0); }
+    else transfer += t.amount || 0;
+  });
+  (f.bills || []).forEach(b => { if(b.lastPaidMonth === ym) billsPaid++; });
+  const cats = Object.keys(byCat)
+    .map(k => ({ k, v: byCat[k] }))
+    .sort((a, b) => b.v - a.v)
+    .slice(0, 4);
+  return { income, expense, transfer, net: income - expense, cats, billsPaid };
+}
+
+function rpStat(v, label){
+  return `<div class="rp-stat"><b>${v}</b><span>${label}</span></div>`;
+}
+
+function openReport(ym){
+  const el = $('#report');
+  if(!el) return;
+  el.hidden = false;
+  document.body.style.overflow = 'hidden';
+  const y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1;
+  $('#reportSub').textContent = (BULAN[m] || '') + ' ' + y + ' · siap dicetak / disimpan PDF';
+  $('#reportBody').innerHTML = buildReportHtml(ym);
+  const body = $('#reportBody');
+  if(body) body.scrollTop = 0;
+}
+
+function closeReport(){
+  const el = $('#report');
+  if(!el) return;
+  el.hidden = true;
+  document.body.style.overflow = '';
+}
+
+function buildReportHtml(ym){
+  const prof = Store.getProfile() || {};
+  const keys = reportMonthKeys(ym);
+  const y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1;
+
+  /* Nutrisi, air, aktivitas, berat, catatan */
+  let kcalTot = 0, kcalDays = 0, protTot = 0, carbTot = 0, fatTot = 0, fiberTot = 0;
+  let waterTot = 0, waterDays = 0, waterHit = 0;
+  let actDays = 0, actKcal = 0;
+  let weighDays = 0, firstW = null, lastW = null, minW = null, maxW = null;
+  let lastNote = '';
+  const wp = Engine.waterPlan(prof);
+  const waterTarget = wp.total || 0;
+  keys.forEach(k => {
+    const day = Store.getDay(k);
+    if(!day) return;
+    const it = Engine.sumIntake(day.meals);
+    if(it.kcal > 0){
+      kcalTot += it.kcal; kcalDays++;
+      protTot += it.protein; carbTot += it.carb; fatTot += it.fat; fiberTot += it.fiber;
+    }
+    if(day.water){ waterTot += day.water; waterDays++; if(waterTarget && day.water >= waterTarget) waterHit++; }
+    if(day.activities && day.activities.length){ actDays++; actKcal += day.activities.reduce((a, b) => a + (b.kcal || 0), 0); }
+    if(day.weight){
+      const w = day.weight;
+      if(firstW === null) firstW = w;
+      lastW = w;
+      weighDays++;
+      if(minW === null || w < minW) minW = w;
+      if(maxW === null || w > maxW) maxW = w;
+    }
+    if(day.note) lastNote = day.note;
+  });
+
+  /* Ibadah & tilawah */
+  let prayers = 0, deeds = 0, pages = 0, fastDays = 0, ayat = 0;
+  const qlog = Store.getQuran().log || {};
+  keys.forEach(k => {
+    const v = Store.getIbadah(k);
+    if(v){
+      prayers += Object.keys(v.prayers || {}).length;
+      deeds += Object.keys(v.deeds || {}).length;
+      pages += v.pages || 0;
+      if(v.fast) fastDays++;
+    }
+    if(qlog[k]) ayat += qlog[k];
+  });
+  const khatam = Object.keys(Store.getQuran().khatam || {}).length;
+
+  const fin = reportFinance(ym);
+  const musl = !!prof.muslim;
+  const avgKcal = kcalDays ? Math.round(kcalTot / kcalDays) : 0;
+  const avgProt = kcalDays ? Math.round(protTot / kcalDays * 10) / 10 : 0;
+  const avgWater = waterDays ? Math.round(waterTot / waterDays) : 0;
+  const dW = (firstW !== null && lastW !== null) ? Math.round((lastW - firstW) * 10) / 10 : null;
+  const wDelta = dW === null ? '—' : (dW > 0 ? '+' : '') + num(dW, 1) + ' kg';
+  const meta = [
+    'Disusun ' + fmtLong(Store.todayKey()),
+    prof.name ? 'Atas nama ' + esc(prof.name) : '',
+  ].filter(Boolean).join(' · ');
+
+  return `
+    <div class="rp-head">
+      <div class="rp-brand">SYLA</div>
+      <h1 class="rp-h1">Laporan Bulanan</h1>
+      <div class="rp-h2">${BULAN[m] || ''} ${y}</div>
+      <div class="rp-meta">${meta}</div>
+    </div>
+
+    <div class="rp-grid">
+      <section class="rp-card">
+        <h2 class="rp-card-h">Kalori &amp; nutrisi</h2>
+        <div class="rp-stats">
+          ${rpStat(num(avgKcal), 'rata-rata kkal / hari')}
+          ${rpStat(num(kcalTot), 'total kkal tercatat')}
+          ${rpStat(kcalDays + '/' + keys.length, 'hari ada catatan makan')}
+          ${rpStat(num(avgProt) + ' g', 'protein / hari')}
+          ${rpStat(num(kcalDays ? Math.round(carbTot / kcalDays) : 0) + ' g', 'karbohidrat / hari')}
+          ${rpStat(num(kcalDays ? Math.round(fatTot / kcalDays) : 0) + ' g', 'lemak / hari')}
+        </div>
+      </section>
+
+      <section class="rp-card">
+        <h2 class="rp-card-h">Berat badan</h2>
+        <div class="rp-stats">
+          ${rpStat(firstW !== null ? num(firstW, 1) + ' kg' : '—', 'awal bulan')}
+          ${rpStat(lastW !== null ? num(lastW, 1) + ' kg' : '—', 'akhir bulan')}
+          ${rpStat(wDelta, 'perubahan')}
+          ${rpStat(minW !== null ? num(minW, 1) + ' kg' : '—', 'terendah')}
+          ${rpStat(maxW !== null ? num(maxW, 1) + ' kg' : '—', 'tertinggi')}
+          ${rpStat(num(weighDays), 'hari ditimbang')}
+        </div>
+      </section>
+
+      <section class="rp-card">
+        <h2 class="rp-card-h">Air minum</h2>
+        <div class="rp-stats">
+          ${rpStat(num(waterTot) + ' ml', 'total tercatat')}
+          ${rpStat(num(avgWater) + ' ml', 'rata-rata / hari')}
+          ${rpStat(num(waterDays), 'hari tercatat')}
+          ${rpStat(waterTarget ? waterHit + '/' + waterDays : '—', 'hari capai target')}
+        </div>
+      </section>
+
+      <section class="rp-card">
+        <h2 class="rp-card-h">Aktivitas</h2>
+        <div class="rp-stats">
+          ${rpStat(num(actDays), 'hari olahraga / gerak')}
+          ${rpStat(num(actKcal) + ' kkal', 'total terbakar')}
+          ${rpStat(num(kcalDays ? Math.round(actKcal / Math.max(1, actDays)) : 0) + ' kkal', 'rata-rata / sesi')}
+        </div>
+      </section>
+
+      ${musl ? `
+      <section class="rp-card">
+        <h2 class="rp-card-h">Tilawah &amp; ibadah</h2>
+        <div class="rp-stats">
+          ${rpStat(num(pages), 'halaman tilawah')}
+          ${rpStat(num(ayat), 'ayat tilawah')}
+          ${rpStat(num(prayers), 'sholat wajib')}
+          ${rpStat(num(deeds), 'amalan sunnah')}
+          ${rpStat(num(fastDays), 'hari puasa')}
+          ${rpStat(num(khatam), 'surat khatam')}
+        </div>
+      </section>` : ''}
+
+      <section class="rp-card">
+        <h2 class="rp-card-h">Keuangan Monetra</h2>
+        <div class="rp-stats">
+          ${rpStat('Rp ' + num(fin.income), 'pemasukan')}
+          ${rpStat('Rp ' + num(fin.expense), 'pengeluaran')}
+          ${rpStat('Rp ' + num(fin.transfer), 'transfer antar dompet')}
+          ${rpStat('Rp ' + num(fin.net), 'selisih bulan ini')}
+          ${rpStat(num(fin.billsPaid), 'tagihan dibayar')}
+        </div>
+        ${fin.cats.length ? `
+          <div class="rp-cats">
+            <div class="rp-cats-h">Kategori pengeluaran terbesar</div>
+            ${fin.cats.map(c => `
+              <div class="rp-cat-row"><span>${esc(catLabelRpt(c.k))}</span><b>Rp ${num(c.v)}</b></div>`).join('')}
+          </div>` : ''}
+      </section>
+    </div>
+
+    ${lastNote ? `
+      <section class="rp-card rp-note">
+        <h2 class="rp-card-h">Catatan terakhir</h2>
+        <p>${esc(lastNote)}</p>
+      </section>` : ''}
+
+    <div class="rp-foot">Dibuat oleh SYLA · data tersimpan pribadi di perangkat ini</div>
+  `;
+}
+
+/* Label kategori Monetra (fallback teks bila map modul tidak tersedia). */
+function catLabelRpt(id){
+  const labels = {
+    'makan':'Makan & Minum', 'transport':'Transportasi', 'belanja':'Belanja',
+    'tagihan':'Tagihan & Utilitas', 'rumah':'Rumah & Sewa', 'kesehatan':'Kesehatan',
+    'hiburan':'Hiburan', 'pendidikan':'Pendidikan', 'lain':'Lainnya',
+    'lain-in':'Pemasukan lain', 'gaji':'Gaji', 'transfer':'Transfer',
+  };
+  return labels[id] || String(id || 'Lainnya');
 }
 
 /* ---------- Overlay pembaca ---------- */
 
-function quranOpen(surah){
+function quranOpen(surah, ayah){
   if(!isMuslim()){ toast('Fitur ibadah sedang dinonaktifkan'); return; }
   const el = $('#quran');
   if(!el) return;
@@ -5800,7 +7091,8 @@ function quranOpen(surah){
   const s = surah ? quranSurah(surah) : null;
   if(s){
     const q = Store.getQuran();
-    const resume = (q.last && q.last.s === s.n) ? q.last.a : 0;
+    const want = Math.round(+ayah) || 0;
+    const resume = want > 0 ? want : ((q.last && q.last.s === s.n) ? q.last.a : 0);
     quranOpenSurah(s.n, resume);
   } else {
     renderQuran();
@@ -5811,6 +7103,7 @@ function quranClose(){
   const el = $('#quran');
   if(!el) return;
   qrSavePos();
+  qrTrack = { s: 0, max: 0 };
   el.hidden = true;
   el.querySelector('.qr-body').innerHTML = '';
   document.body.style.overflow = '';
@@ -5825,6 +7118,7 @@ function quranClose(){
 
 function quranShowList(){
   qrSavePos();
+  qrTrack = { s: 0, max: 0 };
   qrView.mode = 'list';
   qrView.surah = null;
   qrView.ayah = null;
@@ -5848,25 +7142,46 @@ function qrTopAyah(){
 function qrSavePos(){
   const cur = qrTopAyah();
   if(!cur || !qrView.surah) return;
+  /* Ayat baru yang terlewati (melewati posisi terjauh sesi ini) dihitung
+     sebagai tilawah hari ini. Mundur ke atas tidak mengurangi hitungan. */
+  if(qrTrack.s === qrView.surah && cur > qrTrack.max){
+    qrAddAyat(cur - qrTrack.max);
+    qrTrack.max = cur;
+    qrPaintFoot();
+  }
   const q = Store.getQuran();
   if(!q.last || q.last.s !== qrView.surah || q.last.a !== cur){
     Store.setQuran({ last: { s: qrView.surah, a: cur } });
   }
 }
 
-function quranOpenSurah(n, ayah){
+async function quranOpenSurah(n, ayah){
   const s = quranSurah(n);
   if(!s) return;
   qrSavePos();
+  /* Buka surat lain dulu kalau sedang membuka yang beda — hanya satu yang
+     boleh dimuat sekaligus supaya posisi & log tilawah tetap konsisten. */
+  if(qrView.mode === 'read' && qrView.surah !== s.n){
+    qrTrack = { s: 0, max: 0 };
+  }
+  const body = $('#qrBody');
+  if(body) body.innerHTML = '<div class="qr-empty">Memuat surat <b>' + esc(s.name) + '</b>…</div>';
+
+  const ok = await ensureQuranSurah(s.n);
+  if(!ok){
+    toast("Gagal memuat surat " + esc(s.name) + '. Periksa koneksi lalu coba lagi.');
+    quranShowList();
+    return;
+  }
   const q = Store.getQuran();
   const start = Math.max(1, Math.min(s.ayat, ayah || q.marks[s.n] || 1));
   qrView.mode = 'read';
   qrView.surah = s.n;
   qrView.ayah = start > 1 ? start : null;
   Store.setQuran({ last: { s: s.n, a: start } });
+  qrTrack = { s: s.n, max: start };
   renderQuran();
 
-  const body = $('#qrBody');
   if(!body) return;
   body.scrollTop = 0;
   /* Lanjut dari penanda/posisi terakhir kalau bukan ayat 1 */
@@ -5915,10 +7230,8 @@ function renderQuran(){
 
   /* Bilah tilawah hanya relevan saat membaca */
   if(s){
-    const ib = Store.getIbadah(Store.todayKey());
     footEl.hidden = false;
-    $('#qrFootSub').textContent = (ib.pages || 0) + ' halaman';
-    $('#qrFootN').textContent = ib.pages || 0;
+    qrPaintFoot();
   } else {
     footEl.hidden = true;
   }
@@ -6060,6 +7373,15 @@ function onQuranClick(e){
   if(act === 'ayah'){
     const no = Math.round(+(btn.dataset.a)) || 1;
     qrView.ayah = no;
+    if(qrView.surah){
+      if(qrTrack.s === qrView.surah && no > qrTrack.max){
+        qrAddAyat(no - qrTrack.max);
+        qrTrack.max = no;
+        qrPaintFoot();
+      } else if(qrTrack.s !== qrView.surah){
+        qrTrack = { s: qrView.surah, max: no };
+      }
+    }
     Store.setQuran({ last: { s: qrView.surah, a: no } });
     $$('#qrBody .qr-ay.focus').forEach(x => x.classList.remove('focus'));
     btn.classList.add('focus');
@@ -6081,10 +7403,23 @@ function onQuranClick(e){
   if(act === 'khatam'){
     const q = Store.getQuran();
     const k = Object.assign({}, q.khatam);
-    if(k[s]) delete k[s]; else k[s] = 1;
+    const sm = quranSurah(s);
+    if(k[s]) delete k[s];
+    else {
+      k[s] = 1;
+      /* Tandai selesai = seluruh surat dibaca. Sisa ayat yang belum
+         terhitung di sesi ini ditambahkan ke tilawah hari ini. */
+      if(sm){
+        const seen = (qrView.mode === 'read' && qrView.surah === s)
+          ? Math.max(1, qrTrack.s === s ? qrTrack.max : 1)
+          : 1;
+        const rest = Math.max(0, sm.ayat - (seen - 1));
+        if(rest > 0) qrAddAyat(rest);
+        if(qrView.mode === 'read' && qrView.surah === s) qrTrack = { s, max: sm.ayat };
+      }
+    }
     Store.setQuran({ khatam: k });
     renderQuran();
-    const sm = quranSurah(s);
     toast(k[s] ? (sm ? sm.name : 'Surat') + ' ditandai selesai' : 'Tanda selesai dihapus');
     return;
   }
@@ -6094,8 +7429,11 @@ function onQuranClick(e){
     const marks = Object.assign({}, q.marks);
     if(marks[s]) delete marks[s];
     else {
-      const at = (q.last && q.last.s === s) ? q.last.a : 1;
+      /* Tandai ayat yang sedang terlihat di layar (bukan posisi lama). */
+      const cur = (qrView.mode === 'read' && qrView.surah === s) ? qrTopAyah() : 0;
+      const at = cur || ((q.last && q.last.s === s) ? q.last.a : 1);
       marks[s] = Math.max(1, at);
+      if(qrView.mode === 'read' && qrView.surah === s) Store.setQuran({ last: { s, a: marks[s] } });
     }
     Store.setQuran({ marks });
     renderQuran();
@@ -6108,9 +7446,7 @@ function onQuranClick(e){
     const cur = Store.getIbadah(Store.todayKey());
     const nextPages = Math.max(0, Math.min(999, (cur.pages || 0) + step));
     Store.setIbadah(Store.todayKey(), { pages: nextPages });
-    const sub = $('#qrFootSub'), n = $('#qrFootN');
-    if(sub) sub.textContent = nextPages + ' halaman';
-    if(n) n.textContent = nextPages;
+    qrPaintFoot();
     toast(nextPages ? 'Tilawah hari ini: ' + nextPages + ' halaman' : 'Catatan tilawah dikosongkan');
     return;
   }
@@ -6206,6 +7542,16 @@ function openPrayerSettings(){
       </div>
       <button class="switch ${notifyOn ? 'on' : ''}" data-act="prayer-push" aria-pressed="${notifyOn}" aria-label="Aktifkan notifikasi sholat"><i></i></button>
     </div>
+
+    ${(Store.getProfile() || {}).sex !== 'male' ? `
+    <div class="routine-toggle" style="padding:0;margin-bottom:10px">
+      <div>
+        <div style="font-size:13px;font-weight:600">Libur saat haid</div>
+        <div style="font-size:11.5px;color:var(--ink-3)">Saat haid, pengingat &amp; checklist sholat tidak dihitung</div>
+      </div>
+      <button class="switch ${cfg.haidLibur ? 'on' : ''}" data-act="prayer-haid" aria-pressed="${cfg.haidLibur}" aria-label="Aktifkan libur sholat saat haid"><i></i></button>
+    </div>` : ''}
+
     <div class="note ${nstat.ok ? 'info' : 'warn'}" style="font-size:11.5px;margin-bottom:14px">
       ${esc(nstat.text)}
     </div>
@@ -6548,6 +7894,10 @@ function cycleSummaryCard(){
 function cycHero(d){
   const { now, st } = d;
   if(!now) return cycEmptyCard();
+  /* Hanya periode terbaru yang masih terbuka (tanpa tanggal selesai). */
+  const list = d.list || [];
+  const last = list.length ? list[list.length - 1] : null;
+  const cycleOn = !!(last && !last.endKey && last.startKey === now.startKey);
 
   const late = now.lateDays > 0;
   const info = late ? Cycle.PHASES.pms : cycInfoOf(now);
@@ -6600,6 +7950,9 @@ function cycHero(d){
       <div class="cyc-zones">${zoneKey}</div>
 
       ${late ? `<button class="btn block soft sm" style="margin-top:12px" data-act="cyc-add">${Glyph('plus',14)} Haid sudah mulai — catat</button>` : ''}
+      ${!late && now.openBleed && cycleOn && cycPhaseKey(now) === 'menstruasi'
+        ? `<button class="btn block soft sm" style="margin-top:12px" data-act="cyc-end">${Glyph('check',14)} Haid selesai hari ini</button>`
+        : ''}
     </div>`;
 }
 
@@ -6607,7 +7960,7 @@ function cycEmptyCard(){
   return `
     <div class="card">
       <div class="empty" style="padding:20px 8px 14px">
-        <div class="empty-emoji">${Ic('wanita',36)}</div>
+        <div class="empty-emoji">${Ic('darah',36)}</div>
         <div class="empty-t">Belum ada catatan haid</div>
         <div class="empty-s">Catat tanggal hari pertama haid terakhir. Dari satu tanggal itu aplikasi bisa menghitung fase siklus, perkiraan ovulasi, jendela subur, dan masa PMS.</div>
       </div>
@@ -6642,7 +7995,8 @@ function cycCalCard(d){
         ${cells.map(c => {
           const p = list.length ? Cycle.calendarAt(c.key, list, today) : null;
           const info = p ? Cycle.PHASES[cycPhaseKey(p)] : null;
-          const rec = !!Store.cycleOn(c.key);
+          const rec = list.some(x => Cycle.isBleedDay(x, c.key, today));
+          const predHaid = !rec && p && p.phase === 'menstruasi' && !!p.predicted;
           const log = Store.getCycleLog(c.key);
           const future = c.key > today;
           const isLate = p && p.lateDays > 0;
@@ -6650,13 +8004,14 @@ function cycCalCard(d){
             'cyc-cell',
             c.inMonth ? '' : 'out',
             c.key === today ? 'today' : '',
-            rec ? 'rec' : '',
+            rec ? 'rec haid' : '',
+            predHaid ? 'haid-pred' : '',
             future ? 'fc' : '',
             isLate ? 'late' : '',
           ].filter(Boolean).join(' ');
           const style = info ? `background:${info.soft};color:${info.color}` : '';
           const stateTxt = isLate ? ', perkiraan haid lewat' : (future ? ', perkiraan ' : ', ');
-          const label = fmtShort(c.key) + (info ? stateTxt + 'fase ' + info.name : '') + (rec ? ', haid tercatat' : '');
+          const label = fmtShort(c.key) + (info ? stateTxt + 'fase ' + info.name : '') + (rec ? ', haid tercatat' : '') + (predHaid ? ', perkiraan haid' : '');
           return `<button class="${cls}" style="${style}" data-cyc-day="${c.key}" aria-label="${label}">
             <span class="n">${c.day}</span>
             ${log ? '<span class="dot"></span>' : ''}
@@ -6668,7 +8023,8 @@ function cycCalCard(d){
           const i = Cycle.PHASES[k];
           return `<span><i style="background:${i.color}"></i>${esc(i.short)}</span>`;
         }).join('')}
-        <span><i style="background:transparent;box-shadow:inset 0 0 0 1.5px #8b93a6"></i>Haid tercatat</span>
+        <span><i class="lg-haid"></i>Haid tercatat</span>
+        <span><i class="lg-haid-pred"></i>Perkiraan haid</span>
         <span><i style="background:transparent;border:1.5px dashed #c3cadb"></i>Perkiraan</span>
       </div>
     </div>`;
@@ -7231,16 +8587,17 @@ function exportCycleCSV(){
 
 function viewSiklus(){
   const d = cycData();
+  const secs = [
+    { id:'kalender', label:'Kalender', icon:'jadwal', html: cycCalCard(d) },
+    { id:'catatan', label:'Catatan', icon:'catatan', html: (d.list.length ? cycLogCard(d) : '') + cycHistoryCard(d) },
+    { id:'perkiraan', label:'Perkiraan', icon:'rencana', html: cycForecastCard(d) + cycPatternCard(d) },
+    { id:'statistik', label:'Angka', icon:'grafik', html: cycStatsCard(d) },
+    { id:'pengingat', label:'Ingat', icon:'lonceng', html: cycNotifyCard(d) },
+    { id:'panduan', label:'Fase', icon:'belajar', html: cycPhaseExplainer(d) },
+  ];
   return `
     ${cycHero(d)}
-    ${cycCalCard(d)}
-    ${d.list.length ? cycLogCard(d) : ''}
-    ${cycHistoryCard(d)}
-    ${cycNotifyCard(d)}
-    ${cycForecastCard(d)}
-    ${cycPatternCard(d)}
-    ${cycStatsCard(d)}
-    ${cycPhaseExplainer(d)}
+    ${secMenu('siklus', secs, 'kalender')}
   `;
 }
 
@@ -7424,6 +8781,7 @@ function render(scrollTop){
     tabbarEl.classList.toggle('no-cycle', !cycleTabOn);
     tabbarEl.classList.toggle('no-ibadah', !muslimOn);
   }
+  lockApplyTopbar();
   document.documentElement.classList.toggle('no-ibadah', !muslimOn);
   /* Tab Monetra: di tampilan Perempuan, motif pita latar dimatikan agar
      catatan uang lebih fokus (lihat aturan html.tab-monetra di style.css). */
@@ -7493,6 +8851,8 @@ function schedulePrayerNotify(){
   if(!window.Notify) return;
   if(!isMuslim()){ Notify.clear('prayer|'); return; }
   if(!Store.getSettings().notifyPrayer){ Notify.clear('prayer|'); return; }
+  /* Saat haid, jadwal sholat libur: jangan jadwalkan, bersihkan yang lama. */
+  if(haidLiburToday()){ Notify.clear('prayer|'); return; }
   const pr = prayerNow();
   if(!pr || !pr.next) return;
   Notify.schedulePrayer(pr.next, {
@@ -7515,6 +8875,69 @@ function onTabClick(e){
   planDraft = null;
   currentTab = b.dataset.tab;
   render(true);
+}
+
+/* ---------- Pasang aplikasi (PWA) & cek pembaruan manual ---------- */
+
+function openInstallSheet(){
+  if(appInstalled()){ toast('SYLA sudah terpasang di layar utama'); return; }
+  if(installPrompt){
+    const p = installPrompt;
+    installPrompt = null;
+    try { p.prompt(); } catch(_){}
+    if(p.userChoice && p.userChoice.then){
+      p.userChoice.then(res => {
+        if(res && res.outcome === 'accepted') toast('Memasang SYLA ke layar utama…');
+      }).catch(() => {});
+    }
+    return;
+  }
+  const ua = navigator.userAgent || '';
+  const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if(ios){
+    openSheet('Pasang di iPhone', 'Tambahkan SYLA ke Layar Utama supaya bisa dibuka seperti aplikasi biasa dan notifikasi ikut aktif.', `
+      <div class="note info" style="line-height:1.7">
+        1. Ketuk tombol <b>Bagikan</b> di Safari (kotak dengan panah ke atas).<br>
+        2. Pilih <b>Tambah ke Layar Utama</b>.<br>
+        3. Ketuk <b>Tambah</b>.
+      </div>`);
+    return;
+  }
+  openSheet('Pasang aplikasi', 'Browser ini belum menawarkan pemasangan otomatis. Buka menu browser (⋮) lalu pilih <b>Pasang aplikasi</b> atau <b>Tambah ke layar utama</b>.', `
+    <div class="note info">Setelah dipasang, SYLA bisa dibuka dari ikon layar utama dan tetap jalan offline.</div>`);
+}
+
+async function checkAppUpdate(){
+  if(!('serviceWorker' in navigator)){
+    toast('Browser ini belum mendukung pembaruan otomatis');
+    return;
+  }
+  if(!navigator.onLine){ toast('Tidak ada koneksi internet'); return; }
+  toast('Memeriksa pembaruan…');
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if(!reg){ location.reload(); return; }
+    let found = !!(reg.installing || reg.waiting);
+    const onFound = () => { found = true; };
+    reg.addEventListener('updatefound', onFound);
+    await reg.update();
+    await new Promise(r => setTimeout(r, 1200));
+    reg.removeEventListener('updatefound', onFound);
+    if(found || reg.installing || reg.waiting){
+      toast('Pembaruan ditemukan — memuat ulang…');
+      const w = reg.installing || reg.waiting;
+      if(w){
+        try { w.postMessage('skip-waiting'); } catch(_){}
+        try { w.postMessage({ type: 'SKIP_WAITING' }); } catch(_){}
+      }
+      /* Cadangan bila controllerchange tidak terpicu di browser tertentu. */
+      setTimeout(() => { if(document.visibilityState !== 'hidden') location.reload(); }, 2800);
+    } else {
+      toast('Aplikasi sudah versi terbaru' + (appVersion() ? ' (v' + appVersion() + ')' : ''));
+    }
+  } catch(e){
+    toast('Gagal memeriksa pembaruan');
+  }
 }
 
 function onViewClick(e){
@@ -7607,7 +9030,47 @@ function onViewClick(e){
     return;
   }
 
-  /* ---------- Ibadah: kalender hijriah & pilih kota ---------- */
+  /* ---------- Menu bagian ringkas tab (selain Atur & Ibadah) ---------- */
+  const tabSecBtn = t.closest('[data-tab-sec]');
+  if(tabSecBtn){
+    const id = tabSecBtn.dataset.tabSec;
+    const owner = tabSecBtn.dataset.tabOwner || currentTab;
+    if(!id || tabSecBtn.classList.contains('active')) return;
+    tabViewSet(owner, id);
+    render(true);
+    /* Tempatkan menu bagian tepat di bawah topbar supaya panel yang baru
+       dipilih langsung terlihat (bukan melompat ke hero/kalender di atas). */
+    const navEl = document.querySelector('.ib-menu');
+    const topEl = document.querySelector('.topbar');
+    if(navEl){
+      const off = topEl ? topEl.getBoundingClientRect().height : 0;
+      const y = navEl.getBoundingClientRect().top + window.scrollY - off - 8;
+      window.scrollTo(0, Math.max(0, y));
+    }
+    return;
+  }
+
+  /* ---------- Ibadah: menu seksi, kalender hijriah & pilih kota ---------- */
+  const ibSec = t.closest('[data-ib-sec]');
+  if(ibSec){
+    if(!isMuslim()) return;
+    const id = ibSec.dataset.ibSec;
+    if(!id || id === ibSection) return;
+    ibSection = id;
+    render(true);
+    /* Daftar surat (meta) diambil saat seksi itu dibuka, bukan saat start. */
+    if(id === 'quran' && !(window.QURAN && window.QURAN.meta && window.QURAN.meta.length)){
+      ensureQuranMeta().then(ok => {
+        if(!ok){ toast("Gagal memuat teks Al-Qur'an. Periksa koneksi lalu coba lagi."); return; }
+        if(currentTab === 'ibadah' && ibSection === 'quran'){
+          const y = window.scrollY;
+          render();
+          window.scrollTo(0, y);
+        }
+      });
+    }
+    return;
+  }
   const hijNav = t.closest('[data-hij-nav]');
   if(hijNav){
     if(!hijMonth) hijMonth = hijInit();
@@ -7726,14 +9189,60 @@ function handleAction(act, el){
   }
 
   /* ---------- Al-Qur'an ---------- */
+  const loadThenQuran = (surah, ayah) => {
+    toast("Memuat daftar surat…");
+    ensureQuranMeta().then(ok => {
+      if(ok) quranOpen(surah, ayah);
+      else toast("Gagal memuat Al-Qur'an. Periksa koneksi lalu coba lagi.");
+    });
+  };
   if(act === 'quran-open'){
-    quranOpen(+(el && el.dataset.s) || null);
+    const surah = +(el && el.dataset.s) || null;
+    const ayah = +(el && el.dataset.a) || 0;
+    if(!(window.QURAN && window.QURAN.meta && window.QURAN.meta.length)){ loadThenQuran(surah, ayah); return; }
+    quranOpen(surah, ayah);
     return;
   }
-  if(act === 'quran-list'){ quranOpen(null); return; }
+  if(act === 'quran-list'){
+    if(!window.QURAN){ loadThenQuran(null); return; }
+    quranOpen(null); return;
+  }
+  if(act === 'quran-target'){
+    openQuranTarget();
+    return;
+  }
+  if(act === 'quran-target-set'){
+    const v = Math.round(+(el && el.dataset.v));
+    if(v !== 0 && !(v >= 1 && v <= 300)) return;
+    Store.setQuran({ target: v });
+    closeSheet();
+    render();
+    toast(v ? 'Target tilawah: ' + v + ' ayat/hari' : 'Target tilawah dimatikan');
+    return;
+  }
+  if(act === 'quran-target-custom'){
+    const inp = $('#qrTargetCustom');
+    const v = Math.round(+(inp && inp.value));
+    if(!isFinite(v) || v < 1 || v > 300){ toast('Isi angka 1–300 ayat'); return; }
+    Store.setQuran({ target: v });
+    closeSheet();
+    render();
+    toast('Target tilawah: ' + v + ' ayat/hari');
+    return;
+  }
 
   /* ---------- Ibadah ---------- */
   if(act === 'qibla-start'){ qiblaStart(); return; }
+  if(act === 'set-theme'){
+    const v = el && el.dataset.theme;
+    if(v === 'light' || v === 'dark' || v === 'auto'){
+      Store.setSetting('theme', v);
+      applyTheme();
+      render();
+      toast(v === 'dark' ? 'Tema gelap aktif' : v === 'auto' ? 'Tema mengikuti sistem' : 'Tema terang aktif');
+    }
+    return;
+  }
   if(act === 'atur-toggle'){
     const sec = el && el.dataset.sec;
     if(sec){
@@ -7856,6 +9365,15 @@ function handleAction(act, el){
     toast(on ? 'Pengingat sholat di Hari Ini aktif' : 'Pengingat sholat dimatikan');
     return;
   }
+  if(act === 'prayer-haid'){
+    const on = !prayerCfg().haidLibur;
+    savePrayerCfg({ haidLibur: on });
+    const sheetOpen = $('#sheet') && !$('#sheet').hidden;
+    render();
+    if(sheetOpen) openPrayerSettings();
+    toast(on ? 'Jadwal sholat libur saat haid' : 'Pengingat sholat tetap berjalan saat haid');
+    return;
+  }
   if(act === 'prayer-push'){
     const cur = !!Store.getSettings().notifyPrayer;
     if(!cur){
@@ -7912,6 +9430,18 @@ function handleAction(act, el){
   /* ---------- Siklus ---------- */
   if(act === 'go-siklus'){ currentTab = 'siklus'; render(true); return; }
   if(act === 'cyc-add'){ openCycleSheet(null); return; }
+  if(act === 'cyc-end'){
+    const today = Store.todayKey();
+    const open = Store.getCycles().filter(c => !c.endKey && c.startKey <= today);
+    const c = open[open.length - 1];
+    if(!c){ toast('Tidak ada haid yang sedang berjalan'); return; }
+    if(!confirm('Tandai haid selesai hari ini (' + fmtLong(today) + ')?')) return;
+    const r = Store.updateCycle(c.id, { endKey: today });
+    if(!r){ toast('Gagal menyimpan'); return; }
+    toast('Haid selesai · ' + Cycle.bleedOf(r, today) + ' hari');
+    render();
+    return;
+  }
   if(act === 'cyc-ics-open'){ openCycleICS(); return; }
   if(act === 'cyc-csv'){ exportCycleCSV(); return; }
   if(act === 'cyc-lead'){
@@ -7983,6 +9513,17 @@ function handleAction(act, el){
   if(act === 'manage-routines'){ openRoutines(); return; }
   if(act === 'check-slot'){ openSlotFinder(); return; }
   if(act === 'export-ics'){ openICS(); return; }
+  if(act === 'report-open'){ openReportSheet(); return; }
+  if(act === 'report-build'){
+    const inp = $('#rpMonth');
+    const ym = inp && inp.value;
+    if(!ym || !/^\d{4}-\d{2}$/.test(ym)){ toast('Pilih bulan laporan dulu'); return; }
+    closeSheet();
+    openReport(ym);
+    return;
+  }
+  if(act === 'report-print'){ window.print(); return; }
+  if(act === 'report-close'){ closeReport(); return; }
   if(act === 'sched-more'){ schedMore = !schedMore; render(); return; }
   if(act === 'overdue-more'){ overdueMore = !overdueMore; render(); return; }
   if(act === 'task-notify'){ toggleTaskNotify(); return; }
@@ -8102,30 +9643,21 @@ function handleAction(act, el){
   if(act === 'logout'){
     if(!confirm('Keluar dari akun?\n\nSemua data akun ini di HP akan dihapus. Datamu tetap aman di server dan otomatis diunduh lagi saat kamu masuk kembali.')) return;
     toast('Mengeluarkan akun…');
-    (async () => {
-      /* 1. Cabut sesi di server lalu hapus token & info akun. */
-      try { await Cloud.logout(); } catch(_){}
-      /* 2. Bersihkan semua jejak data SYLA di perangkat ini (localStorage &
-         sessionStorage) supaya akun berikutnya / tamu mulai dari nol. */
-      try {
-        [localStorage, sessionStorage].forEach(st => {
-          for(let i = st.length - 1; i >= 0; i--){
-            const k = st.key(i);
-            if(k && k.indexOf('syla.') === 0) st.removeItem(k);
-          }
-        });
-      } catch(_){}
-      /* 3. Kosongkan memori juga (untuk berjaga-jaga bila reload tertunda). */
-      try { Store.setMode('local'); Store.wipe(); } catch(_){}
-      try { document.getElementById('app').hidden = true; } catch(_){}
-      /* 4. Muat ulang halaman: splash pembuka beranimasi lagi, lalu langsung
-         tampil halaman sambutan (login / daftar akun) karena tidak ada profil
-         maupun token yang tersisa. */
-      location.replace(location.pathname);
-    })();
+    /* Cabut sesi server, bersihkan semua jejak syla.* di perangkat, lalu
+       muat ulang: splash muncul lagi dan langsung ke halaman sambutan. */
+    wipeDeviceAndReload();
     return;
   }
 
+  /* ---------- Kunci aplikasi (PIN) ---------- */
+  if(act === 'lock-setup'){ openLockSetupSheet(); return; }
+  if(act === 'lock-now'){ lockNow(); return; }
+  if(act === 'lock-change'){ openLockChangeSheet(); return; }
+  if(act === 'lock-timeout'){ openLockTimeoutSheet(); return; }
+  if(act === 'lock-disable'){ openLockDisableSheet(); return; }
+
+  if(act === 'app-install'){ openInstallSheet(); return; }
+  if(act === 'app-update'){ checkAppUpdate(); return; }
   if(act === 'export'){ doExport(); return; }
   if(act === 'backup-snooze'){
     /* Tunda 3 hari: cukup untuk menyiapkan waktu tanpa mengabaikan terus. */
@@ -8144,6 +9676,9 @@ function handleAction(act, el){
   if(act === 'reset'){
     if(confirm('Hapus SEMUA data (profil, catatan makan, berat)? Tindakan ini tidak bisa dibatalkan.')){
       Store.reset();
+      saveLockCfg(null);
+      if(lockActive) hideLockScreen(true);
+      lockApplyTopbar();
       $('#app').hidden = true;
       startOnboarding();
       toast('Data dihapus');
@@ -8526,9 +10061,55 @@ function onDeleteClick(e){
 
 /* ---------- Edit profil ---------- */
 
+/* Ubah foto pilihan menjadi JPEG kotak 512x512 agar ringan disimpan di profil. */
+function resizeProfilePhoto(file){
+  return new Promise((resolve, reject) => {
+    if(!file || !/^image\//.test(file.type || '')){ reject(new Error('Pilih file gambar.')); return; }
+    if(file.size > 12 * 1024 * 1024){ reject(new Error('Ukuran foto terlalu besar (maks 12 MB).')); return; }
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('Gagal membaca foto.'));
+    fr.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Foto tidak bisa dibaca.'));
+      img.onload = () => {
+        try {
+          const size = 512;
+          const cv = document.createElement('canvas');
+          cv.width = size; cv.height = size;
+          const ctx = cv.getContext('2d');
+          const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+          const s = Math.min(w, h);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, size, size);
+          ctx.drawImage(img, (w - s) / 2, (h - s) / 2, s, s, 0, 0, size, size);
+          resolve(cv.toDataURL('image/jpeg', 0.82));
+        } catch(_) { reject(new Error('Foto gagal diproses.')); }
+      };
+      img.src = String(fr.result || '');
+    };
+    fr.readAsDataURL(file);
+  });
+}
+
 function openEditProfile(){
   const prof = Store.getProfile();
+  let photo = profilePhoto(prof);
+  let sex = prof.sex;
+  const fallbackAva = () => Ic(sex === 'male' ? 'pria' : sex === 'female' ? 'wanita' : 'profil', 34);
   openSheet('Ubah profil', 'Perubahan memengaruhi BMR, target kalori, dan proyeksi.', `
+    <div class="prof-edit-top">
+      <div class="avatar profile-ava prof-edit-ava" id="epAva">${photo
+        ? `<img src="${esc(photo)}" alt="Foto profil">`
+        : fallbackAva()}</div>
+      <div class="prof-edit-side">
+        <div class="prof-edit-btns">
+          <button type="button" class="btn sm soft" id="epPick">${Ic('ubah',15)} ${photo ? 'Ganti foto' : 'Pilih foto'}</button>
+          <button type="button" class="btn sm ghost" id="epDel" ${photo ? '' : 'hidden'}>Hapus</button>
+        </div>
+        <div class="field-hint">Foto dipotong kotak dan disimpan bersama profilmu (ikut backup &amp; sinkron akun).</div>
+        <input type="file" id="epPhoto" accept="image/*" hidden>
+      </div>
+    </div>
     <div class="field">
       <label class="field-label">Nama</label>
       <input class="input" id="epName" value="${esc(prof.name)}">
@@ -8559,10 +10140,32 @@ function openEditProfile(){
     </div>
   `);
 
-  let sex = prof.sex;
+  const avaEl = $('#epAva'), delBtn = $('#epDel'), pickBtn = $('#epPick'), photoInput = $('#epPhoto');
+  const paintPhoto = () => {
+    avaEl.innerHTML = photo ? `<img src="${esc(photo)}" alt="Foto profil">` : fallbackAva();
+    delBtn.hidden = !photo;
+    pickBtn.innerHTML = `${Ic('ubah',15)} ${photo ? 'Ganti foto' : 'Pilih foto'}`;
+  };
+  pickBtn.addEventListener('click', () => photoInput.click());
+  delBtn.addEventListener('click', () => { photo = ''; paintPhoto(); });
+  photoInput.addEventListener('change', async e => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if(!f) return;
+    try {
+      toast('Memproses foto…');
+      photo = await resizeProfilePhoto(f);
+      paintPhoto();
+      toast('Foto siap disimpan');
+    } catch(err) {
+      toast((err && err.message) || 'Gagal memuat foto');
+    }
+  });
+
   $$('#epSex button').forEach(b => b.addEventListener('click', () => {
     sex = b.dataset.sex;
     $$('#epSex button').forEach(x => x.classList.toggle('on', x === b));
+    if(!photo) paintPhoto();
   }));
 
   $('#sheetBody').querySelector('[data-save-profile]').addEventListener('click', () => {
@@ -8574,7 +10177,7 @@ function openEditProfile(){
     if(!age || age < 12 || age > 90){ toast('Umur tidak valid'); return; }
     if(!height || height < 130 || height > 220){ toast('Tinggi tidak valid'); return; }
     if(!target || target < 25 || target > 250){ toast('Target tidak valid'); return; }
-    Store.setProfile({ name, sex, age, height, targetWeight: target });
+    Store.setProfile({ name, sex, age, height, targetWeight: target, photo });
     closeSheet(); render(); toast('Profil diperbarui');
   });
 }
@@ -8695,6 +10298,17 @@ async function doSync(manual){
 
 function init(){
   Store.load();
+  applyTheme();
+
+  /* Tema "Ikut sistem": ganti seketika saat HP berpindah mode gelap/terang. */
+  if(window.matchMedia){
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onMq = () => {
+      try { if(Store.getTheme() === 'auto') applyTheme(); } catch(_){}
+    };
+    if(mq.addEventListener) mq.addEventListener('change', onMq);
+    else if(mq.addListener) mq.addListener(onMq);
+  }
 
   $('#tabbar').addEventListener('click', onTabClick);
   $('#view').addEventListener('click', onViewClick);
@@ -8712,10 +10326,29 @@ function init(){
     obBack();
   });
   $('#sheet').addEventListener('click', onSheetClick);
+  $('#report').addEventListener('click', onViewClick);
   $('#btnBackup').addEventListener('click', doExport);
+
+  /* Kunci aplikasi (PIN) */
+  const lockFormEl = $('#lockForm');
+  if(lockFormEl) lockFormEl.addEventListener('submit', onLockSubmit);
+  const lockPinEl = $('#lockPin');
+  if(lockPinEl) lockPinEl.addEventListener('input', () => {
+    lockPinEl.value = lockPinEl.value.replace(/\D/g, '').slice(0, 6);
+    lockPinEl.classList.remove('bad');
+    const er = $('#lockErr'); if(er) er.textContent = '';
+  });
+  const lockForgotEl = $('#lockForgot');
+  if(lockForgotEl) lockForgotEl.addEventListener('click', openForgotPinSheet);
+  const btnLockEl = $('#btnLock');
+  if(btnLockEl) btnLockEl.addEventListener('click', lockNow);
 
   /* Gerbang awal + modul komunitas */
   if(window.Gate) Gate.init();
+
+  /* Preunduh Al-Qur'an di latar belakang (pelan-pelan, satu surat tiap
+     beberapa saat) supaya saat dibuka sudah siap & bisa dibaca offline. */
+  setTimeout(() => quranPreload(), 9000);
 
   /* Al-Qur'an: overlay penuh, di luar #view */
   const qrEl = $('#quran');
@@ -8762,9 +10395,16 @@ function init(){
   });
 
   /* iOS membekukan tab di background. Saat kembali, render ulang supaya
-     hitung mundur & data sesi langsung sinkron. */
+     hitung mundur & data sesi langsung sinkron. Bila kunci PIN aktif,
+     layar kunci dipasang saat pindah aplikasi dan dilepas otomatis hanya
+     jika kembali sebelum batas waktu. */
   document.addEventListener('visibilitychange', () => {
-    if(document.visibilityState === 'visible' && Store.hasProfile()){
+    if(document.visibilityState === 'hidden'){
+      lockOnHidden();
+      return;
+    }
+    if(lockOnVisible()) return;
+    if(Store.hasProfile()){
       render();
       if(canSync()) doSync(false);
     }
@@ -8781,8 +10421,10 @@ function init(){
      "Smart Your Life Assistant". Tampilan asli (aplikasi/gerbang/onboarding)
      baru ditampilkan setelah animasinya selesai supaya tidak terpotong.
      Hormati preferensi "kurangi gerakan". */
+  /* Splash pembuka singkat (~0,7 dtk) supaya aplikasi terasa langsung
+     terbuka, tetap menghormati preferensi "kurangi gerakan". */
   const bootStart = performance.now();
-  const bootMin = (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) ? 450 : 1950;
+  const bootMin = (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) ? 120 : 700;
   bootReveal(() => {
   /* Urutan keputusan:
      1. Ada token akun  → mode lokal, coba ambil data dari server
@@ -8799,6 +10441,7 @@ function init(){
     $('#boot').hidden = true;
     $('#app').hidden = false;
     render();
+    maybeLockOnStart();
     return;
   }
 
@@ -8819,6 +10462,7 @@ function init(){
         $('#boot').hidden = true;
         $('#app').hidden = false;
         render();
+        maybeLockOnStart();
         return;
       }
       Store.setMode('local');
@@ -8837,6 +10481,7 @@ function init(){
       $('#boot').hidden = true;
       $('#app').hidden = false;
       render();
+      maybeLockOnStart();
       /* tarik data terbaru dari server di latar belakang */
       Cloud.me().then(m => {
         /* Segarkan kartu akun bila nama/email/role berubah di server. */
@@ -8895,6 +10540,7 @@ window.App = {
     $('#boot').hidden = true;
     $('#app').hidden = false;
     render(true);
+    maybeLockOnStart();
   },
   render: function(){ render(); },
   toast: function(m){ toast(m); },

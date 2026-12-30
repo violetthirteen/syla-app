@@ -1,0 +1,7 @@
+/* Dibuat otomatis oleh tools/split-quran.js. Ayat surat 95. */
+(function(){
+'use strict';
+window.QURAN = window.QURAN || {};
+window.QURAN.ayat = window.QURAN.ayat || {};
+window.QURAN.ayat[95] = [["وَالتِّيْنِ وَالزَّيْتُوْنِۙ","Wat-tīni waz-zaitūn(i).","Demi (buah) tin dan (buah) zaitun,"],["وَطُوْرِ سِيْنِيْنَۙ","Wa ṭūri sīnīn(a).","demi gunung Sinai,"],["وَهٰذَا الْبَلَدِ الْاَمِيْنِۙ","Wa hāżal-baladil-amīn(i).","dan demi negeri (Makkah) yang aman ini,"],["لَقَدْ خَلَقْنَا الْاِنْسَانَ فِيْٓ اَحْسَنِ تَقْوِيْمٍۖ","Laqad khalaqnal-insāna fī aḥsani taqwīm(in).","sungguh, Kami benar-benar telah menciptakan manusia dalam bentuk yang sebaik-baiknya."],["ثُمَّ رَدَدْنٰهُ اَسْفَلَ سٰفِلِيْنَۙ","Ṡumma radadnāhu asfala sāfilīn(a).","Kemudian, kami kembalikan dia ke tempat yang serendah-rendahnya,"],["اِلَّا الَّذِيْنَ اٰمَنُوْا وَعَمِلُوا الصّٰلِحٰتِ فَلَهُمْ اَجْرٌ غَيْرُ مَمْنُوْنٍۗ","Illal-lażīna āmanū wa ‘amiluṣ-ṣāliḥāti falahum ajrun gairu mamnūn(in).","kecuali orang-orang yang beriman dan mengerjakan kebajikan. Maka, mereka akan mendapat pahala yang tidak putus-putusnya."],["فَمَا يُكَذِّبُكَ بَعْدُ بِالدِّيْنِۗ","Famā yukażżibuka ba‘du bid-dīn(i).","Maka, apa alasanmu (wahai orang kafir) mendustakan hari Pembalasan setelah (adanya bukti-bukti) itu?"],["اَلَيْسَ اللّٰهُ بِاَحْكَمِ الْحٰكِمِيْنَ ࣖ","Alaisallāhu bi'aḥkamil-ḥākimīn(a).","Bukankah Allah hakim yang paling adil?"]];
+})();

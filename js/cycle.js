@@ -156,13 +156,28 @@ function sorted(cycles){
    · Belum ditutup tapi sudah lama → anggap selesai di lama haid rata-rata,
      karena pengguna hanya lupa menekan "selesai". Tanpa aturan ini, haid
      lama-lama tampak 10 hari dan menelan fase folikular. */
-function bleedOf(c, today){
-  if(!c) return P.defaultBleed;
-  if(c.endKey) return cl(daysBetween(c.startKey, c.endKey) + 1, 1, P.maxBleed);
+function bleedEnd(c, today){
+  if(!c) return null;
+  if(c.endKey) return c.endKey;
   const t = today || todayKeyLocal();
   const run = daysBetween(c.startKey, t);
-  if(run >= 0 && run < P.maxBleed) return cl(run + 1, 1, P.maxBleed);
-  return P.defaultBleed;
+  /* Haid yang belum ditutup memakai perkiraan 5 hari. Bila hari ini masih
+     berada di dalam rentang wajar haid (≤10 hari), ikutkan sampai hari ini
+     supaya kalender tidak menandai haid yang masih berjalan sebagai selesai. */
+  let len = P.defaultBleed;
+  if(run >= 0 && run < P.maxBleed) len = Math.max(P.defaultBleed, run + 1);
+  return addDays(c.startKey, cl(len, 1, P.maxBleed) - 1);
+}
+
+function bleedOf(c, today){
+  if(!c) return P.defaultBleed;
+  const end = bleedEnd(c, today);
+  return cl(daysBetween(c.startKey, end) + 1, 1, P.maxBleed);
+}
+
+function isBleedDay(c, key, today){
+  if(!c || !isKey(key) || key < c.startKey) return false;
+  return key <= bleedEnd(c, today);
 }
 
 /* ---------- Statistik ---------- */
@@ -311,7 +326,7 @@ function phaseAt(k, cycles){
     const cur = list[idx];
     if(idx + 1 < list.length){
       const len = daysBetween(cur.startKey, list[idx + 1].startKey);
-      return build(cur.startKey, len, bleedOf(cur, k), true, k, !cur.endKey);
+      return build(cur.startKey, len, bleedOf(cur), true, k, !cur.endKey);
     }
     /* Tanggal di dalam siklus terakhir yang tercatat: panjangnya belum pasti,
        jadi pakai panjang khas. */
@@ -544,7 +559,7 @@ function pattern(logs, cycles){
 return {
   P, PHASES,
   normalize, sorted, stats, phaseAt, now, calendarAt, zones, forecast, curves, pattern,
-  bleedOf, median,
+  bleedOf, bleedEnd, isBleedDay, median,
   addDays, daysBetween, keyOf, fromParts, isKey, todayKeyLocal,
 };
 })();

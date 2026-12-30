@@ -1,10 +1,10 @@
 ﻿/* ==========================================================================
    sw.js â€” Service worker untuk mode offline
-   Strategi: NETWORK-FIRST (selalu ambil versi terbaru saat online),
-   fallback ke cache saat offline. Ini mencegah aplikasi nyangkut di versi lama.
+   Strategi: aset statis/berversi (?v=) cache-first (URL berubah tiap rilis),
+   halaman HTML network-first, API selalu langsung ke jaringan.
    ========================================================================== */
 
-const CACHE = 'syla-v20';
+const CACHE = 'syla-v38';
 
 const CORE = [
   './',
@@ -23,7 +23,9 @@ const CORE = [
   './js/cycle.js',
   './js/prayer.js',
   './js/hijri.js',
-  './js/quran.js',
+  /* quran-meta.js + quran-N.js sengaja tidak di-precache (total ±3,3 MB):
+     dimuat bertahap saat seksi Al-Qur'an dibuka / surat dibaca, lalu
+     otomatis tersimpan di cache saat diakses. */
   './js/places.js',
   './js/weather.js',
   './js/notify.js',
@@ -36,19 +38,14 @@ const CORE = [
   './js/admin.js',
   './js/app.js',
   './manifest.webmanifest',
-  /* Gambar & pattern dekorasi (motif pita untuk tampilan Perempuan) */
-  './img/coquette.svg',
-  './img/coquette-soft.svg',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/favicon.svg',
-  /* Maskot kawaii (profil Perempuan): 20 gambar PNG di img/mascot/.
-     Profil laki-laki memakai tunas SVG sebaris di js/mascot.js. */
-  './img/mascot/e11.png', './img/mascot/e12.png', './img/mascot/e13.png', './img/mascot/e14.png', './img/mascot/e15.png',
-  './img/mascot/e21.png', './img/mascot/e22.png', './img/mascot/e23.png', './img/mascot/e24.png', './img/mascot/e31.png',
-  './img/mascot/e32.png', './img/mascot/e33.png', './img/mascot/e34.png', './img/mascot/e42.png', './img/mascot/e43.png',
-  './img/mascot/e54.png', './img/mascot/e53.png', './img/mascot/c22.png', './img/mascot/c31.png', './img/mascot/c32.png',
+  /* Maskot img/mascot/*.png (20 file, ±1,3 MB) & motif img/coquette*
+     TIDAK di-precache: dipakai per layar dan langsung tersimpan ke cache
+     saat diakses (cache-first). Ikon di bawah tetap di-precache karena
+     dipakai di banyak layar sekaligus dan totalnya kecil. */
   /* Plasticine (Icons8) yang dipakai aplikasi */
   './icons8/plasticine/air.png', './icons8/plasticine/alpukat.png', './icons8/plasticine/anggur.png',
   './icons8/plasticine/ayam.png', './icons8/plasticine/bekal.png', './icons8/plasticine/buah.png',
@@ -95,12 +92,13 @@ const CORE = [
   './icons/custom/tempe.svg', './icons/custom/timbangan.svg', './icons/custom/timun.svg', './icons/custom/turun.svg',
   './icons/custom/ubah.svg', './icons/custom/ubi.svg', './icons/custom/udang.svg', './icons/custom/ulang.svg',
   './icons/custom/unduh.svg', './icons/custom/unggah.svg', './icons/custom/wanita.svg', './icons/custom/yoga.svg',
-  './icons/custom/yogurt.svg',
+  './icons/custom/yogurt.svg', './icons/custom/darah.svg', './icons/custom/kunci.svg', './icons/custom/dompet.svg',
 ];
 
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(CACHE)
+    caches.delete(CACHE)
+      .then(() => caches.open(CACHE))
       /* cache:'reload' memaksa ambil dari server, bukan cache HTTP lama,
          supaya isi cache offline langsung versi terbaru setelah update. */
       .then(c => Promise.allSettled(CORE.map(u => c.add(new Request(new URL(u, self.location.href).href, { cache: 'reload' })))))
@@ -108,16 +106,32 @@ self.addEventListener('install', e => {
   );
 });
 
-self.addEventListener('activate', e => {
-  e.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+self.addEventListener('message', e => {
+  if(e.data === 'skip-waiting' || (e.data && e.data.type === 'SKIP_WAITING')) self.skipWaiting();
 });
 
-self.addEventListener('message', e => {
-  if(e.data === 'skip-waiting') self.skipWaiting();
+self.addEventListener('activate', e => {
+  e.waitUntil(
+    caches.keys().then(keys => {
+      /* Ada cache versi lama berarti ini pembaruan, bukan pemasangan
+         pertama. Setelah aktif, beri tahu halaman lama dan minta muat
+         ulang otomatis supaya versi baru langsung terpakai. */
+      const hadOld = keys.some(k => k !== CACHE && k.indexOf('syla-v') === 0);
+      return Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))
+        .then(() => self.clients.claim())
+        .then(() => {
+          if(!hadOld) return;
+          return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list =>
+            Promise.all(list.map(c => {
+              try { c.postMessage({ type: 'SW_UPDATED', cache: CACHE }); } catch(_){}
+              return new Promise(res => setTimeout(res, 700)).then(() =>
+                c.navigate ? c.navigate(c.url).catch(() => {}) : null
+              );
+            }))
+          );
+        });
+    })
+  );
 });
 
 self.addEventListener('fetch', e => {
@@ -128,9 +142,38 @@ self.addEventListener('fetch', e => {
   try { url = new URL(req.url); } catch(_) { return; }
   if(url.origin !== location.origin) return;
 
+  /* API selalu langsung ke jaringan (tidak boleh di-cache). */
+  if(url.pathname.startsWith('/api/')) return;
+
+  /* Aset statis berversi (?v=38) dan file di folder aset: cache-first.
+     Versi baru selalu memakai URL baru, jadi aman diambil dari cache. */
+  const isAsset = url.searchParams.has('v')
+    || /^\/(css|js|fonts|icons|icons8|img)\//.test(url.pathname);
+
+  if(isAsset){
+    e.respondWith(
+      /* Cocokkan URL persis (termasuk ?v=); ignoreSearch hanya untuk
+         fallback offline ke aset yang di-precache tanpa query. */
+      caches.match(req).then(hit => {
+        if(hit) return hit;
+        return fetch(req).then(res => {
+          if(res && res.status === 200 && res.type === 'basic'){
+            const copy = res.clone();
+            caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        }).catch(() =>
+          caches.match(req, { ignoreSearch: true }).then(h =>
+            h || new Response('', { status: 504, statusText: 'Offline' })
+          )
+        );
+      })
+    );
+    return;
+  }
+
+  /* Halaman HTML & navigasi: network-first dengan fallback cache saat offline. */
   e.respondWith(
-    /* cache:'no-cache' = selalu revalidasi ke server (ETag), walau browser
-       masih menyimpan salinan dengan max-age; file tak berubah hanya 304. */
     fetch(req, { cache: 'no-cache' })
       .then(res => {
         if(res && res.status === 200 && res.type === 'basic'){

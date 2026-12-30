@@ -55,7 +55,7 @@ const Gate = (function(){
     window.scrollTo(0, 0);
     el.scrollTop = 0;
 
-    if(step === 'register') mountGoogleButton();
+    if(step === 'register' || step === 'login') mountGoogleButton();
 
     /* Fokus ke isian yang bermasalah (bila ada), lalu ke isian pertama. */
     let first = errField ? document.getElementById(errField) : null;
@@ -128,13 +128,23 @@ const Gate = (function(){
   }
 
   function viewLogin(){
+    const gid = googleClientId();
     return `
       <h1 class="ob-title" style="margin-top:0">Masuk ke akun</h1>
-      <p class="ob-desc">Data akunmu akan diambil dari server dan digabung ke perangkat ini.</p>
+      <p class="ob-desc">Data akunmu akan diambil dari server dan digabung ke perangkat ini. Masuk dengan Google atau email.</p>
 
       ${errMsg ? `<div class="gate-err">${esc(errMsg)}</div>` : ''}
 
       <div class="gate-card">
+        ${gid
+          ? `<div id="gGoogleWrap" class="gate-google"></div>`
+          : `<button type="button" class="btn wide ghost gate-google-btn" data-gate="google">
+               ${GOOGLE_ICON}
+               <span>Masuk dengan Google</span>
+             </button>`}
+
+        <div class="gate-or"><span>atau masuk dengan email</span></div>
+
         <div class="field">
           <label class="field-label" for="gEmail">Email</label>
           <input class="input" id="gEmail" type="email" inputmode="email" autocomplete="username" placeholder="nama@email.com" value="${esc(draft.email || '')}">
@@ -219,6 +229,7 @@ const Gate = (function(){
     const gid = googleClientId();
     if(!gid) return;
 
+    const isLogin = step === 'login';
     const mount = () => {
       try {
         if(!(window.google && google.accounts && google.accounts.id)) return;
@@ -227,14 +238,14 @@ const Gate = (function(){
           client_id: gid,
           callback: onGoogleCredential,
           ux_mode: 'popup',
-          context: 'signup',
+          context: isLogin ? 'signin' : 'signup',
           auto_select: false,
           cancel_on_tap_outside: true,
         });
         wrap.innerHTML = '';
         google.accounts.id.renderButton(wrap, {
           type: 'standard', theme: 'outline', size: 'large',
-          shape: 'pill', text: 'signup_with', logo_alignment: 'left', width: w,
+          shape: 'pill', text: isLogin ? 'signin_with' : 'signup_with', logo_alignment: 'left', width: w,
         });
       } catch(_){}
     };
@@ -249,7 +260,7 @@ const Gate = (function(){
     s.onerror = () => {
       googleLoading = false;
       const w = document.getElementById('gGoogleWrap');
-      if(w) w.innerHTML = '<div class="gate-google-fail">Tombol Google tidak bisa dimuat. Periksa koneksi internet lalu muat ulang, atau daftar dengan email.</div>';
+      if(w) w.innerHTML = '<div class="gate-google-fail">Tombol Google tidak bisa dimuat. Periksa koneksi internet lalu muat ulang, atau masuk dengan email.</div>';
     };
     document.head.appendChild(s);
   }
@@ -334,7 +345,7 @@ const Gate = (function(){
       const res = await Cloud.googleAuth(credential);
       await afterAuth(res, 'google');
     } catch(e){
-      errMsg = e.message || 'Gagal mendaftar dengan Google.';
+      errMsg = e.message || 'Gagal masuk dengan Google.';
       busy = false;
       render();
     }
@@ -343,11 +354,11 @@ const Gate = (function(){
   function startGoogle(){
     errMsg = '';
     if(!Cloud.online()){
-      errMsg = 'Kamu sedang offline. Sambungkan internet untuk mendaftar dengan Google.';
+      errMsg = 'Kamu sedang offline. Sambungkan internet untuk masuk dengan Google.';
       render(); return;
     }
     if(!googleClientId()){
-      errMsg = 'Daftar dengan Google belum diaktifkan di server ini. Pemilik aplikasi perlu mengisi google_client_id di api/config.php. Sementara itu, daftar dengan email dulu, ya.';
+      errMsg = (step === 'login' ? 'Masuk' : 'Daftar') + ' dengan Google belum diaktifkan di server ini. Gunakan email dulu, ya.';
       render(); return;
     }
     mountGoogleButton();
@@ -419,8 +430,9 @@ const Gate = (function(){
       } catch(_){}
     }
 
-    /* Data tamu sudah tidak diperlukan setelah dipindahkan. */
-    try { sessionStorage.removeItem('syla.v1'); } catch(_){}
+    /* Data tamu sudah tidak diperlukan setelah dipindahkan. Kunci PIN milik
+       mode jelajah juga dilepas; PIN akun bisa diatur ulang di Atur → Keamanan. */
+    try { sessionStorage.removeItem('syla.v1'); sessionStorage.removeItem('syla.lock'); } catch(_){}
 
     busy = false;
     hide();
@@ -550,7 +562,7 @@ const Gate = (function(){
     errField = '';
     render();
     if(!force && Cloud.online()){
-      Cloud.getInfo(true).then(v => { info = v; if(step === 'home' || step === 'register') render(); });
+      Cloud.getInfo(true).then(v => { info = v; if(step === 'home' || step === 'register' || step === 'login') render(); });
     }
   }
 

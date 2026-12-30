@@ -440,15 +440,18 @@ function view(){
       </div>
     </div>
 
-    ${accountsSection(f)}
-    ${budgetSection(f, ym, byCat, budget, tot)}
-    ${goalsSection(f)}
-    ${billsSection(f)}
-    ${spendingChart()}
-    ${trendSection(ym)}
-    ${catBreakdown(ym, byCat, tot)}
-    ${txSection(f, ym)}
-    ${toolsSection()}
+    ${(function(){
+      const secs = [
+        { id:'transaksi', label:'Transaksi', icon:'catatan', html: txSection(f, ym) },
+        { id:'dompet', label:'Dompet', icon:'dompet', html: accountsSection(f) },
+        { id:'anggaran', label:'Anggaran', icon:'rencana', html: budgetSection(f, ym, byCat, budget, tot) },
+        { id:'target', label:'Target', icon:'target', html: goalsSection(f) },
+        { id:'tagihan', label:'Tagihan', icon:'jadwal', html: billsSection(f) },
+        { id:'grafik', label:'Grafik', icon:'grafik', html: spendingChart() + trendSection(ym) + catBreakdown(ym, byCat, tot) },
+        { id:'alat', label:'Alat', icon:'ubah', html: toolsSection() },
+      ];
+      return window.secMenu ? window.secMenu('monetra', secs, 'transaksi') : secs.map(s => s.html).join('');
+    })()}
   `;
 }
 
@@ -1550,9 +1553,20 @@ function homeSummary(){
   const budget = totalBudget(f);
   const today = todayTotals();
   const left = budget > 0 ? budget - tot.expense : null;
+  const tKey = todayKey();
+  const unpaid = f.bills.filter(b => b.active !== false && !billStatus(b, ym).paid);
+  const dueSoon = unpaid.filter(b => {
+    const st = billStatus(b, ym);
+    if(st.overdue) return true;
+    return Math.round((dateObj(st.dueKey) - dateObj(tKey)) / 86400000) <= 3;
+  });
+  const overdue = unpaid.filter(b => billStatus(b, ym).overdue);
   return {
     expense: tot.expense, income: tot.income, today: today.expense,
-    budget, left, todayCount: f.txs.filter(t => t.date === todayKey() && t.type === 'expense').length,
+    budget, left, todayCount: f.txs.filter(t => t.date === tKey && t.type === 'expense').length,
+    billsDue: dueSoon.length,
+    billsOverdue: overdue.length,
+    billsDueAmount: dueSoon.reduce((s, b) => s + (b.amount || 0), 0),
   };
 }
 

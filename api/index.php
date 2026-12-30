@@ -366,6 +366,114 @@ switch ($action) {
         break;
     }
 
+    /* Daftar akun untuk panel admin: pencarian nama/email, status online,
+       waktu login/aktif terakhir, sesi, dan ukuran data. */
+    case 'admin_users': {
+        $me = auth_admin();
+        $q = sfield('q', 80);
+        $pdo = db();
+
+        $where = '';
+        $args = [];
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $where = 'WHERE (u.login LIKE ? OR u.email LIKE ? OR u.name LIKE ?)';
+            $args = [$like, $like, $like];
+        }
+
+        $sql = "SELECT u.id, u.login, u.name, u.email, u.role, u.created_at, u.last_login, u.last_seen,
+                       COALESCE(d.bytes, 0) AS bytes,
+                       (d.user_id IS NOT NULL) AS has_state,
+                       (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > UTC_TIMESTAMP()) AS sessions,
+                       (SELECT s2.ip FROM sessions s2 WHERE s2.user_id = u.id ORDER BY s2.created_at DESC LIMIT 1) AS last_ip,
+                       (SELECT s2.ua FROM sessions s2 WHERE s2.user_id = u.id ORDER BY s2.created_at DESC LIMIT 1) AS last_ua
+                FROM users u
+                LEFT JOIN userdata d ON d.user_id = u.id
+                $where
+                ORDER BY (u.last_seen IS NULL) ASC, u.last_seen DESC, u.last_login DESC, u.id DESC
+                LIMIT 500";
+        $st = $pdo->prepare($sql);
+        $st->execute($args);
+
+        $threshold = time() - 300;   /* dianggap online bila aktif <= 5 menit lalu */
+        $items = [];
+        foreach ($st->fetchAll() as $r) {
+            $seenTs = !empty($r['last_seen']) ? strtotime((string)$r['last_seen'] . ' UTC') : 0;
+            $items[] = [
+                'id' => (int)$r['id'],
+                'login' => (string)$r['login'],
+                'name' => (string)($r['name'] ?? ''),
+                'email' => (string)($r['email'] ?? ''),
+                'role' => (string)$r['role'],
+                'created_at' => (string)$r['created_at'],
+                'last_login' => $r['last_login'] ? (string)$r['last_login'] : null,
+                'last_seen' => $r['last_seen'] ? (string)$r['last_seen'] : null,
+                'online' => $seenTs > 0 && $seenTs >= $threshold,
+                'bytes' => (int)$r['bytes'],
+                'has_state' => (bool)$r['has_state'],
+                'sessions' => (int)$r['sessions'],
+                'last_ip' => $r['last_ip'] ? (string)$r['last_ip'] : '',
+                'last_ua' => $r['last_ua'] ? (string)$r['last_ua'] : '',
+                'me' => ((int)$r['id'] === (int)$me['id']),
+            ];
+        }
+
+        $total = (int)$pdo->query('SELECT COUNT(*) c FROM users')->fetch()['c'];
+        $stOn = $pdo->prepare('SELECT COUNT(*) c FROM users WHERE last_seen IS NOT NULL AND last_seen >= ?');
+        $stOn->execute([gmdate('Y-m-d H:i:s', $threshold)]);
+        $online = (int)$stOn->fetch()['c'];
+
+        json_out([
+            'ok' => true,
+            'items' => $items,
+            'total' => $total,
+            'online' => $online,
+            'q' => $q,
+        ]);
+        break;
+    }
+
+    /* Hapus akun pengguna (bukan admin) beserta sesi & datanya di server. */
+    case 'admin_delete_user': {
+        $me = auth_admin();
+        $id = int_field('id', 0);
+        if ($id <= 0) fail('ID akun tidak valid.', 422, 'id');
+
+        $pdo = db();
+        $st = $pdo->prepare('SELECT id, login, role FROM users WHERE id = ? LIMIT 1');
+        $st->execute([$id]);
+        $u = $st->fetch();
+        if (!$u) fail('Akun tidak ditemukan.', 404);
+        if ($u['role'] === 'admin') fail('Akun admin tidak bisa dihapus.', 403);
+        if ((int)$u['id'] === (int)$me['id']) fail('Tidak bisa menghapus akun sendiri.', 403);
+
+        $pdo->prepare('DELETE FROM sessions WHERE user_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM userdata WHERE user_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);
+
+        json_out(['ok' => true, 'deleted' => $id, 'login' => (string)$u['login']]);
+        break;
+    }
+
+    /* Keluarkan pengguna dari semua perangkat (hapus semua sesinya). */
+    case 'admin_user_logout': {
+        auth_admin();
+        $id = int_field('id', 0);
+        if ($id <= 0) fail('ID akun tidak valid.', 422, 'id');
+
+        $pdo = db();
+        $st = $pdo->prepare('SELECT id, login, role FROM users WHERE id = ? LIMIT 1');
+        $st->execute([$id]);
+        $u = $st->fetch();
+        if (!$u) fail('Akun tidak ditemukan.', 404);
+        if ($u['role'] === 'admin') fail('Sesi admin tidak bisa dikeluarkan dari sini.', 403);
+
+        $del = $pdo->prepare('DELETE FROM sessions WHERE user_id = ?');
+        $del->execute([$id]);
+        json_out(['ok' => true, 'sessions' => $del->rowCount()]);
+        break;
+    }
+
     /* ======================================================================
        RIWAYAT BALASAN untuk pengguna (opsional, kalau login)
        ====================================================================== */
@@ -382,6 +490,6 @@ switch ($action) {
         json_out([
             'ok' => false,
             'error' => 'Aksi tidak dikenal.',
-            'hint' => 'Gunakan ?a=config, login, register, google, me, state, sync, feedback, admin_login.',
+            'hint' => 'Gunakan ?a=config, login, register, google, me, state, sync, feedback, admin_login, admin_users.',
         ], 404);
 }

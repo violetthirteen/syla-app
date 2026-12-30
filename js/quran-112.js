@@ -1,0 +1,7 @@
+/* Dibuat otomatis oleh tools/split-quran.js. Ayat surat 112. */
+(function(){
+'use strict';
+window.QURAN = window.QURAN || {};
+window.QURAN.ayat = window.QURAN.ayat || {};
+window.QURAN.ayat[112] = [["قُلْ هُوَ اللّٰهُ اَحَدٌۚ","Qul huwallāhu aḥad(un).","Katakanlah (Nabi Muhammad), “Dialah Allah Yang Maha Esa."],["اَللّٰهُ الصَّمَدُۚ","Allāhuṣ-ṣamad(u).","Allah tempat meminta segala sesuatu."],["لَمْ يَلِدْ وَلَمْ يُوْلَدْۙ","Lam yalid wa lam yūlad.","Dia tidak beranak dan tidak pula diperanakkan"],["وَلَمْ يَكُنْ لَّهٗ كُفُوًا اَحَدٌ ࣖ","Wa lam yakul lahū kufuwan aḥad(un).","serta tidak ada sesuatu pun yang setara dengan-Nya.”"]];
+})();

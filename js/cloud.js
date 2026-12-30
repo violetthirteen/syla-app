@@ -186,6 +186,15 @@ const Cloud = (function(){
   async function adminStats(){
     return call('admin_stats', {}, { timeout: 15000 });
   }
+  async function adminUsers(q){
+    return call('admin_users', { q: q || '' }, { timeout: 20000 });
+  }
+  async function adminDeleteUser(id){
+    return call('admin_delete_user', { id }, { timeout: 15000 });
+  }
+  async function adminUserLogout(id){
+    return call('admin_user_logout', { id }, { timeout: 15000 });
+  }
 
   /* ---------- Penanda sibuk (untuk tombol) ---------- */
   function setBusy(v){ busy = !!v; }
@@ -195,7 +204,7 @@ const Cloud = (function(){
     API, call, getInfo, login, register, googleAuth, adminLogin, logout, loggedIn, me,
     token, user, setUser, syncedAt, setSyncedAt, online,
     push, pull, sendFeedback, myFeedback,
-    adminFeedback, adminReply, adminStats,
+    adminFeedback, adminReply, adminStats, adminUsers, adminDeleteUser, adminUserLogout,
     setBusy, isBusy,
   };
 })();

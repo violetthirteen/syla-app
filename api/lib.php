@@ -49,6 +49,7 @@ function migrate(PDO $pdo): void
         role ENUM('user','admin') NOT NULL DEFAULT 'user',
         created_at DATETIME NOT NULL,
         last_login DATETIME NULL,
+        last_seen DATETIME NULL,
         UNIQUE KEY uq_login (login)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 
@@ -56,6 +57,12 @@ function migrate(PDO $pdo): void
     $col = $pdo->query("SHOW COLUMNS FROM users LIKE 'login'")->fetch();
     if ($col && isset($col['Type']) && stripos((string)$col['Type'], 'varchar(160)') === false) {
         try { $pdo->exec("ALTER TABLE users MODIFY login VARCHAR(160) NOT NULL"); } catch (Throwable $e) {}
+    }
+
+    /* Waktu aktif terakhir untuk status online di panel admin. */
+    $seenCol = $pdo->query("SHOW COLUMNS FROM users LIKE 'last_seen'")->fetch();
+    if (!$seenCol) {
+        try { $pdo->exec("ALTER TABLE users ADD COLUMN last_seen DATETIME NULL AFTER last_login"); } catch (Throwable $e) {}
     }
 
     $pdo->exec("CREATE TABLE IF NOT EXISTS sessions (
@@ -240,7 +247,7 @@ function auth_user(bool $required = true): ?array
     }
 
     $pdo = db();
-    $st = $pdo->prepare('SELECT u.id, u.login, u.name, u.email, u.role, s.expires_at
+    $st = $pdo->prepare('SELECT u.id, u.login, u.name, u.email, u.role, u.last_seen, s.expires_at
                          FROM sessions s JOIN users u ON u.id = s.user_id
                          WHERE s.token = ? LIMIT 1');
     $st->execute([$tok]);
@@ -261,7 +268,17 @@ function auth_user(bool $required = true): ?array
         $pdo->prepare('UPDATE sessions SET expires_at = ? WHERE token = ?')->execute([$newExp, $tok]);
     }
 
+    /* Catat aktivitas terakhir (maks. sekali per 30 detik) untuk status
+       online di panel admin. */
+    $rawSeen = trim((string)($row['last_seen'] ?? ''));
+    $seen = $rawSeen !== '' ? strtotime($rawSeen . ' UTC') : 0;
+    if ($seen <= 0 || (time() - $seen) > 30) {
+        $pdo->prepare('UPDATE users SET last_seen = ? WHERE id = ?')->execute([now(), (int)$row['id']]);
+        $row['last_seen'] = now();
+    }
+
     unset($row['expires_at']);
+    unset($row['last_seen']);
     $row['id'] = (int)$row['id'];
     return $row;
 }

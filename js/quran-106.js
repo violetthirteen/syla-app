@@ -1,0 +1,7 @@
+/* Dibuat otomatis oleh tools/split-quran.js. Ayat surat 106. */
+(function(){
+'use strict';
+window.QURAN = window.QURAN || {};
+window.QURAN.ayat = window.QURAN.ayat || {};
+window.QURAN.ayat[106] = [["لِاِيْلٰفِ قُرَيْشٍۙ","Li'īlāfi quraisy(in).","Disebabkan oleh kebiasaan orang-orang Quraisy,"],["اٖلٰفِهِمْ رِحْلَةَ الشِّتَاۤءِ وَالصَّيْفِۚ","´lāfihim riḥlatasy-syitā'i waṣ-ṣaif(i).","(yaitu) kebiasaan mereka bepergian pada musim dingin dan musim panas (sehingga mendapatkan banyak keuntungan),"],["فَلْيَعْبُدُوْا رَبَّ هٰذَا الْبَيْتِۙ","Falya‘budū rabba hāżal-bait(i).","maka hendaklah mereka menyembah Tuhan (pemilik) rumah ini (Ka‘bah)"],["الَّذِيْٓ اَطْعَمَهُمْ مِّنْ جُوْعٍ ەۙ وَّاٰمَنَهُمْ مِّنْ خَوْفٍ ࣖ","Allażī aṭ‘amahum min jū‘(in), wa āmanahum min khauf(in).","yang telah memberi mereka makanan untuk menghilangkan lapar dan mengamankan mereka dari rasa takut."]];
+})();

@@ -1,0 +1,7 @@
+/* Dibuat otomatis oleh tools/split-quran.js. Ayat surat 99. */
+(function(){
+'use strict';
+window.QURAN = window.QURAN || {};
+window.QURAN.ayat = window.QURAN.ayat || {};
+window.QURAN.ayat[99] = [["اِذَا زُلْزِلَتِ الْاَرْضُ زِلْزَالَهَاۙ","Iżā zulzilatil-arḍu zilzālahā.","Apabila bumi diguncangkan dengan guncangan yang dahsyat,"],["وَاَخْرَجَتِ الْاَرْضُ اَثْقَالَهَاۙ","Wa akhrajatil-arḍu aṡqālahā.","bumi mengeluarkan isi perutnya,"],["وَقَالَ الْاِنْسَانُ مَا لَهَاۚ","Wa qālal-insānu mā lahā.","dan manusia bertanya, “Apa yang terjadi dengannya (bumi)?”"],["يَوْمَىِٕذٍ تُحَدِّثُ اَخْبَارَهَاۙ","Yauma'iżin tuḥaddiṡu akhbārahā.","Pada hari itu (bumi) menyampaikan berita (tentang apa yang diperbuat manusia di atasnya)"],["بِاَنَّ رَبَّكَ اَوْحٰى لَهَاۗ","Bi'anna rabbaka auḥā lahā.","karena sesungguhnya Tuhanmu telah memerintahkan (yang demikian itu) kepadanya."],["يَوْمَىِٕذٍ يَّصْدُرُ النَّاسُ اَشْتَاتًا ەۙ لِّيُرَوْا اَعْمَالَهُمْۗ","Yauma'iżiy yaṣdurun-nāsu asytātā(n), liyurau a‘mālahum.","Pada hari itu manusia keluar (dari kuburnya) dalam keadaan terpencar untuk diperlihatkan kepada mereka (balasan) semua perbuatan mereka."],["فَمَنْ يَّعْمَلْ مِثْقَالَ ذَرَّةٍ خَيْرًا يَّرَهٗۚ","Famay ya‘mal miṡqāla żarratin khairay yarah(ū).","Siapa yang mengerjakan kebaikan seberat zarah, dia akan melihat (balasan)-nya."],["وَمَنْ يَّعْمَلْ مِثْقَالَ ذَرَّةٍ شَرًّا يَّرَهٗ ࣖ","Wa may ya‘mal miṡqāla żarratin syarray yarah(ū).","Siapa yang mengerjakan kejahatan seberat zarah, dia akan melihat (balasan)-nya."]];
+})();
